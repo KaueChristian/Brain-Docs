@@ -1,23 +1,35 @@
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from core.config import settings
 
-def split_documents(docs: list) -> list:
-    """
-    Fatia uma lista de documentos extraídos (ex: páginas de PDF) em blocos menores (chunks).
-    Utiliza as configurações centralizadas de CHUNK_SIZE e CHUNK_OVERLAP.
-    """
-    text_splitter = RecursiveCharacterTextSplitter(
-        chunk_size=settings.CHUNK_SIZE,
-        chunk_overlap=settings.CHUNK_OVERLAP,
+def get_parent_splitter() -> RecursiveCharacterTextSplitter:
+    """Retorna o text splitter configurado para os Documentos Pais."""
+    return RecursiveCharacterTextSplitter(
+        chunk_size=settings.PARENT_CHUNK_SIZE,
+        chunk_overlap=200, # Valor fixo razoável ou poderia vir de config
         length_function=len,
     )
-    
-    chunks = text_splitter.split_documents(docs)
-    return chunks
 
-def build_context_string(chunks: list) -> str:
+def get_child_splitter() -> RecursiveCharacterTextSplitter:
+    """Retorna o text splitter configurado para os Documentos Filhos."""
+    return RecursiveCharacterTextSplitter(
+        chunk_size=settings.CHILD_CHUNK_SIZE,
+        chunk_overlap=50,
+        length_function=len,
+    )
+
+def inject_audit_metadata(docs: list) -> list:
     """
-    Concatena todos os chunks em uma grande string de contexto.
-    (Em versões com VectorDB, isso será substituído pela busca semântica).
+    Injeta metadados de auditoria simulados nos documentos carregados.
+    Na Fase 2, essa extração pode ser feita por modelos dinâmicos/OCR.
     """
-    return "\n\n".join([chunk.page_content for chunk in chunks])
+    for doc in docs:
+        if not hasattr(doc, 'metadata') or doc.metadata is None:
+            doc.metadata = {}
+        
+        # Tags simuladas para a Fase 1
+        doc.metadata.update({
+            "jurisdicao": "BR",
+            "ano_fiscal": "2024",
+            "tipo_documento": "edital"
+        })
+    return docs
