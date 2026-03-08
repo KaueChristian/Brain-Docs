@@ -1,0 +1,180 @@
+import { useState, useRef, useEffect } from 'react';
+import { Send, FileText, Loader2, AlertCircle, CheckCircle } from 'lucide-react';
+
+export default function App() {
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState('');
+  const [isIngesting, setIsIngesting] = useState(false);
+  const [ingestStatus, setIngestStatus] = useState(null);
+  const [isChatting, setIsChatting] = useState(false);
+  const messagesEndRef = useRef(null);
+
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    scrollToBottom();
+  }, [messages]);
+
+  const handleIngest = async () => {
+    setIsIngesting(true);
+    setIngestStatus(null);
+    try {
+      const res = await fetch('http://localhost:8000/api/ingest', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Erro na ingestão');
+      setIngestStatus({ type: 'success', msg: data.message });
+    } catch (err) {
+      setIngestStatus({ type: 'error', msg: err.message });
+    } finally {
+      setIsIngesting(false);
+    }
+  };
+
+  const handleSendMessage = async (e) => {
+    e.preventDefault();
+    if (!input.trim()) return;
+
+    const userMsg = input.trim();
+    setMessages(prev => [...prev, { role: 'user', content: userMsg }]);
+    setInput('');
+    setIsChatting(true);
+
+    try {
+      const res = await fetch('http://localhost:8000/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: userMsg })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Erro no chat');
+      
+      setMessages(prev => [...prev, { role: 'ai', content: data.answer }]);
+    } catch (err) {
+      setMessages(prev => [...prev, { role: 'ai', content: `[ERRO DO SISTEMA]: ${err.message}`, isError: true }]);
+    } finally {
+      setIsChatting(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-stone-100 text-slate-800 p-4 md:p-8 font-sans flex text-slate-900 justify-center">
+      <div className="max-w-6xl w-full flex flex-col md:flex-row gap-6">
+        
+        {/* Sidebar */}
+        <div className="w-full md:w-1/3 flex flex-col gap-6">
+          <div className="bg-white border-2 border-slate-900 shadow-brutal p-5 rounded-sm">
+            <h1 className="text-2xl font-bold uppercase tracking-tight text-slate-900 mb-1 border-b-[3px] border-slate-900 pb-3">
+              Brain-Docs
+            </h1>
+            <p className="font-mono text-[11px] text-slate-600 uppercase mb-6 mt-3 font-bold">
+              Sistema de Auditoria RAG v2.0
+            </p>
+            
+            <div className="space-y-4">
+              <button 
+                onClick={handleIngest}
+                disabled={isIngesting}
+                className="w-full flex items-center justify-center gap-2 bg-slate-900 text-stone-100 font-bold py-4 px-4 border-2 border-slate-900 hover:bg-slate-800 active:translate-y-1 active:shadow-none transition-all disabled:opacity-80 rounded-sm shadow-brutal-sm disabled:shadow-none disabled:translate-y-1 uppercase text-xs tracking-wider"
+              >
+                {isIngesting ? <Loader2 className="w-4 h-4 animate-spin text-emerald-400" /> : <FileText className="w-4 h-4 text-emerald-400" />}
+                {isIngesting ? 'Processando Lotes...' : 'Processar Documento'}
+              </button>
+              
+              {ingestStatus && (
+                <div className={`p-3 border-2 font-mono text-xs rounded-sm shadow-brutal-sm ${ingestStatus.type === 'success' ? 'bg-emerald-100 border-emerald-900 text-emerald-900' : 'bg-red-100 border-red-900 text-red-900'}`}>
+                   <div className="flex items-start gap-2">
+                     {ingestStatus.type === 'success' ? <CheckCircle className="w-4 h-4 shrink-0 mt-0.5" /> : <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />}
+                     <span className="leading-tight font-bold">{ingestStatus.msg}</span>
+                   </div>
+                </div>
+              )}
+
+              <div className="bg-stone-200 border-2 border-slate-300 p-4 rounded-sm">
+                <p className="font-mono text-[10px] text-slate-700 leading-relaxed uppercase">
+                  <strong>Aviso do Sistema:</strong> A ingestão pode demorar vários minutos devido às restrições de limite de Quota da API (TPM). Processamento restrito para homologação.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Main Chat Area */}
+        <div className="w-full md:w-2/3 flex flex-col bg-white border-2 border-slate-900 shadow-brutal rounded-sm overflow-hidden h-[85vh]">
+          {/* Output Header */}
+          <div className="bg-slate-900 text-stone-100 p-3 border-b-2 border-slate-900 flex justify-between items-center">
+            <span className="font-bold tracking-widest uppercase text-xs flex items-center gap-2">
+               <div className="w-2 h-2 bg-emerald-500 rounded-none animate-pulse"></div>
+               Terminal de Consulta
+            </span>
+            <span className="font-mono text-[10px] px-2 py-1 bg-slate-800 border border-slate-700 rounded-sm text-emerald-400">STATUS: ONLINE</span>
+          </div>
+
+          {/* Chat Messages */}
+          <div className="flex-1 overflow-y-auto p-5 space-y-6 bg-stone-50">
+            {messages.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center text-slate-400 opacity-60">
+                <FileText className="w-16 h-16 mb-4" />
+                <p className="font-mono text-sm uppercase tracking-widest font-bold">Aguardando Input de Auditoria</p>
+              </div>
+            ) : (
+              messages.map((m, i) => (
+                <div key={i} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
+                  <span className="font-mono text-[10px] uppercase text-slate-500 mb-1 ml-1 font-bold">
+                    {m.role === 'user' ? '>> INSPECTOR_ID_401' : '>> BRAIN_DOCS_AI'}
+                  </span>
+                  <div 
+                    className={`max-w-[85%] p-4 rounded-sm border-2 shadow-brutal-sm whitespace-pre-wrap ${
+                      m.role === 'user' 
+                        ? 'bg-slate-200 border-slate-900 text-slate-900' 
+                        : m.isError 
+                          ? 'bg-red-100 border-red-900 text-red-900 font-mono text-xs font-bold'
+                          : 'bg-white border-slate-900 text-slate-800 leading-relaxed'
+                    }`}
+                  >
+                    {m.content}
+                  </div>
+                </div>
+              ))
+            )}
+            {isChatting && (
+              <div className="flex flex-col items-start w-full">
+                  <span className="font-mono text-[10px] uppercase text-slate-500 mb-1 ml-1 font-bold">
+                    &gt;&gt; BRAIN_DOCS_AI
+                  </span>
+                  <div className="p-4 bg-white rounded-sm border-2 border-slate-400 border-dashed flex gap-3 items-center w-64 text-slate-500">
+                     <Loader2 className="w-4 h-4 animate-spin" />
+                     <span className="font-mono text-[10px] uppercase font-bold tracking-widest">Acessando vetor...</span>
+                  </div>
+              </div>
+            )}
+            <div ref={messagesEndRef} />
+          </div>
+
+          {/* Input Area */}
+          <form onSubmit={handleSendMessage} className="p-4 bg-stone-200 border-t-2 border-slate-900 flex gap-3 relative">
+            <div className="absolute top-0 left-0 w-full h-[2px] bg-slate-900/10"></div>
+            <input 
+              type="text" 
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="Digite sua query para a base Vetorial..."
+              disabled={isChatting}
+              className="flex-1 bg-white border-2 border-slate-900 p-4 rounded-sm font-sans text-sm shadow-[inset_2px_2px_0px_0px_rgba(0,0,0,0.1)] focus:outline-none focus:ring-0 placeholder-slate-400 font-medium"
+            />
+            <button 
+              type="submit"
+              disabled={isChatting || !input.trim()}
+              className="bg-emerald-600 text-stone-100 px-8 py-2 border-2 border-slate-900 rounded-sm font-bold uppercase text-xs tracking-wider shadow-brutal-sm hover:bg-emerald-500 active:translate-y-1 active:shadow-none transition-all disabled:opacity-50 disabled:translate-y-0 disabled:shadow-brutal-sm flex items-center gap-2"
+            >
+              <Send className="w-4 h-4" />
+              <span>Executar</span>
+            </button>
+          </form>
+
+        </div>
+      </div>
+    </div>
+  );
+}

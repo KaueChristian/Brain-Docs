@@ -1,0 +1,24 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  margin: 0;
+  font-family: Arial, Helvetica, sans-serif;
+  background-color: #f5f5f4; /* tailwind stone-100 */
+}
+
+/* Scrollbar styling for retro feel */
+::-webkit-scrollbar {
+  width: 12px;
+  border-left: 2px solid #0f172a;
+}
+
+::-webkit-scrollbar-track {
+  background: #f5f5f4;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #0f172a;
+  border: 1px solid #0f172a;
+}
