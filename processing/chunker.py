@@ -5,7 +5,7 @@ def get_parent_splitter() -> RecursiveCharacterTextSplitter:
     """Retorna o text splitter configurado para os Documentos Pais."""
     return RecursiveCharacterTextSplitter(
         chunk_size=settings.PARENT_CHUNK_SIZE,
-        chunk_overlap=200, # Valor fixo razoável ou poderia vir de config
+        chunk_overlap=200, 
         length_function=len,
     )
 
