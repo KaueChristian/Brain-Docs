@@ -42,10 +42,6 @@ Para ativar a solução por completo, deve-se inicializar essas **duas frentes d
 ### Passo 1: Preparação
 1. Certifique-se de ter **Python 3.10+** e **Node.js** no seu computador.
 2. Na pasta raiz (`E:\Brain-doc`), assegure-se de que o arquivo `.env` tenha a chave correta:
-   ```env
-   GOOGLE_API_KEY=Sua_Chave_De_API_Aqui
-   GEMINI_MODEL=gemini-1.5-pro-latest
-   ```
 3. Garanta que o documento a ser analisado exista em `data/documento.pdf`.
 
 ### Passo 2: Executando o Back-End (API Python)
