@@ -43,7 +43,8 @@ def get_parent_document_retriever() -> ParentDocumentRetriever:
         parent_splitter=get_parent_splitter(),
         search_kwargs={
             # Exemplos de configuração de busca: top K documentos pais
-            "k": 3
+            # Reduzido de 3 para 2 para respeitar limites de tokens de contexto do modelo LLM Free.
+            "k": 2
         }
     )
     

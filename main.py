@@ -29,13 +29,10 @@ def main():
     try:
         docs = load_pdf(target_file)
         
-        # ATENÇÃO: Contorno de limites da API Gratuita (Google Generative AI Quotas)
-        # O arquivo novo possui 97 páginas densas. Para este protótipo na versão free, isso estoura as
-        # requisições (Quota TPM). Vamos processar no máximo as primeiras 3 páginas para prova de conceito.
-        if len(docs) > 3:
-            print(f"      Status: ATENÇÃO! O documento tem {len(docs)} páginas. Isso excede as quotas gratuitas.")
-            print("      Status: Limitando o processamento apenas às primeiras 3 páginas para homologação.")
-            docs = docs[:3]
+        if len(docs) > 20:
+            print(f"      Status: ATENÇÃO! O documento tem {len(docs)} páginas.")
+            print("      Status: Limitando o processamento apenas às primeiras 20 páginas para não estourar a API.")
+            docs = docs[:20]
             
         print(f"      Status: Sucesso. Total de páginas extraídas: {len(docs)}")
         
@@ -60,53 +57,30 @@ def main():
     retriever = get_parent_document_retriever()
     
     collection_count = len(retriever.vectorstore.get()["ids"]) if hasattr(retriever.vectorstore, "get") else 0
-    if collection_count == 0:
-        print("      Status: Base vetorial vazia. Indexando documentos novos em lotes (isso pode demorar).")
-        import time
-        batch_size = 2
-        total_batches = (len(docs_with_metadata) + batch_size - 1) // batch_size
-        
-        for i in range(0, len(docs_with_metadata), batch_size):
-            batch = docs_with_metadata[i:i + batch_size]
-            current_batch_num = (i // batch_size) + 1
-            print(f"      Status: Indexando lote {current_batch_num}/{total_batches} ({len(batch)} páginas)...")
-            retriever.add_documents(batch)
-            if current_batch_num < total_batches:
-                print("      Status: Aguardando 30s para evitar Rate Limit (Quota TPM) da API do Google...")
-                time.sleep(30)
-        print("      Status: Indexação concluída.")
-    else:
-        # A Base já foi preenchida. 
-        # ATENÇÃO: Se as amarras in-memory do ParentDocumentRetriever foram perdidas (ex: reiniciou o main.py),
-        # precisaremos reconstruir a varredura vazia.
+    import time
+    if collection_count > 0:
         print(f"      Status: Base já possui {collection_count} blocos indexados.")
-        
-        # Recria do Zero (Evitando Rate Limits para o protótipo com Sleep)
         print("      Status: Limpando base anterior para reindexar de forma robusta e garantir as amarras...")
         retriever.vectorstore.delete_collection()
         from database.vector_store import get_vector_store
         retriever.vectorstore = get_vector_store()
-        
-        import time
-        batch_size = 1
-        total_batches = (len(docs_with_metadata) + batch_size - 1) // batch_size
-        
-        for i in range(0, len(docs_with_metadata), batch_size):
-            batch = docs_with_metadata[i:i + batch_size]
-            current_batch_num = (i // batch_size) + 1
-            print(f"      Status: Reindexando lote {current_batch_num}/{total_batches} ({len(batch)} páginas)...")
-            try:
-                retriever.add_documents(batch)
-            except Exception as e:
-                print(f"      ERRO de Quota atingido: {e}. Aguardando 60s antes de tentar novamente...")
-                time.sleep(60)
-                retriever.add_documents(batch)  # Repete uma vez
+    else:
+        print("      Status: Base vetorial vazia. Indexando documentos novos em lotes (isso pode demorar).")
 
-            if current_batch_num < total_batches:
-                print("      Status: Aguardando 45s para evitar Rate Limit (Quota TPM) da API do Google...")
-                time.sleep(45)
+    batch_size = 2
+    total_batches = (len(docs_with_metadata) + batch_size - 1) // batch_size
+    
+    for i in range(0, len(docs_with_metadata), batch_size):
+        batch = docs_with_metadata[i:i + batch_size]
+        current_batch_num = (i // batch_size) + 1
+        print(f"      Status: Indexando lote {current_batch_num}/{total_batches} ({len(batch)} páginas)...")
         
-        print("      Status: Indexação concluída.")
+        retriever.add_documents(batch)
+        
+        if current_batch_num < total_batches:
+            time.sleep(5)
+            
+    print("      Status: Indexação concluída.")
 
     # 4. Conexão LLM e Criação de Chains
     print(f"[4/5] Inicializando conexão com modelo LLM ({settings.GEMINI_MODEL})...")
@@ -142,18 +116,16 @@ def main():
     print("=" * 60)
     print("                        RESPOSTA                          ")
     print("=" * 60)
-    # ==========================
-    # WORKAROUND LANGCHAIN VAIO
-    # ==========================
+
     # Langchain's retrieval_chain crashes if the backend retriever returns [] docs. 
     # Because we sliced to 3 pages to bypass quotas, the answer might not be in those 3 pages.
     relevant_docs = retriever.invoke(predefined_question)
     
     try:
         if not relevant_docs:
-            print("O Retriever de Documentos Pais não encontrou informações na base (ou de acordo com a restrição de fatias)")
+            print("O Retriever de Documentos Pais não encontrou informações na base")
             print("suficientemente relevantes para essa pergunta.")
-            print("Isso geralmente acontece em bases RAG quando não há cobertura semântica sobre o assunto ou o corte gratuito foi agressivo.")
+            print("Isso geralmente acontece em bases RAG quando não há cobertura semântica sobre o assunto.")
         else:
             response = retrieval_chain.invoke({"input": predefined_question})
             print(response.get("answer", "").strip())

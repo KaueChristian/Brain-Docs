@@ -39,9 +39,9 @@ def ingest_document():
     try:
         docs = load_pdf(target_file)
         
-        # ATENÇÃO: Contorno de limites da API Gratuita (Google Generative AI Quotas)
-        if len(docs) > 3:
-            docs = docs[:3]
+        # Limitando páginas para evitar esgotar a quota gratuita (Free Tier)
+        if len(docs) > 5:
+            docs = docs[:5]
             
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=f"ERRO: Arquivo 'documento.pdf' não encontrado na raiz/data. {e}")
@@ -54,35 +54,23 @@ def ingest_document():
     retriever = get_parent_document_retriever()
     collection_count = len(retriever.vectorstore.get()["ids"]) if hasattr(retriever.vectorstore, "get") else 0
     
-    if collection_count == 0:
-        batch_size = 2
-        total_batches = (len(docs_with_metadata) + batch_size - 1) // batch_size
-        
-        for i in range(0, len(docs_with_metadata), batch_size):
-            batch = docs_with_metadata[i:i + batch_size]
-            current_batch_num = (i // batch_size) + 1
-            retriever.add_documents(batch)
-            if current_batch_num < total_batches:
-                time.sleep(30)
-    else:
+    if collection_count > 0:
         # Base já preenchida. Recriando do zero para garantir as amarras in-memory do PDR.
         retriever.vectorstore.delete_collection()
         retriever.vectorstore = get_vector_store()
         
-        batch_size = 1
-        total_batches = (len(docs_with_metadata) + batch_size - 1) // batch_size
+    # Lote seguro e rápido
+    batch_size = 2
+    total_batches = (len(docs_with_metadata) + batch_size - 1) // batch_size
+    
+    for i in range(0, len(docs_with_metadata), batch_size):
+        batch = docs_with_metadata[i:i + batch_size]
+        current_batch_num = (i // batch_size) + 1
         
-        for i in range(0, len(docs_with_metadata), batch_size):
-            batch = docs_with_metadata[i:i + batch_size]
-            current_batch_num = (i // batch_size) + 1
-            try:
-                retriever.add_documents(batch)
-            except Exception as e:
-                time.sleep(60)
-                retriever.add_documents(batch)
-
-            if current_batch_num < total_batches:
-                time.sleep(45)
+        retriever.add_documents(batch)
+        
+        if current_batch_num < total_batches:
+            time.sleep(5)
 
     return {"status": "success", "message": "Documento indexado com sucesso", "pages_processed": len(docs)}
 
