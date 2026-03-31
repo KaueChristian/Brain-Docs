@@ -1,66 +1,76 @@
 # Brain-Docs: Sistema de Auditoria RAG v2.0
 
-O **Brain-Docs** é uma ferramenta projetada para ingestão de PDFs e aplicação de técnicas de RAG (Retrieval-Augmented Generation) voltada para auditorias governamentais e compliance. O sistema utiliza LangChain, ChromaDB e o modelo Gemini da Google, garantindo análise avançada de contexto focado em "Documentos Pais" e extração inteligente de "Documentos Filhos" para otimizar a precisão da IA.
+O **Brain-Docs** é uma ferramenta projetada para ingestão de PDFs e aplicação de técnicas de RAG (Retrieval-Augmented Generation) voltada para auditorias governamentais e compliance. O sistema utiliza LangChain, ChromaDB e modelos locais rodando no **Ollama** (Llama 3), garantindo total privacidade de dados, análise avançada de contexto focado em "Documentos Pais" e extração inteligente de "Documentos Filhos" para otimizar a precisão da IA.
 
 ---
 
 ## 🏗️ Estrutura do Projeto
 
-O repositório é segmentado em duas principais frentes: **Back-End** (conduzindo as lógicas de IA) e **Front-End** (uma interface em React).
+O repositório é segmentado em duas principais frentes: **Back-End** (conduzindo as lógicas de IA de forma 100% local) e **Front-End** (uma interface em React).
 
 ### 1. Back-End (Python / FastAPI)
-A API que orquestra todo o processo de LLMs e Base Vetorial.
+A API que orquestra todo o processo de LLMs e Base Vetorial utilizando Ollama local.
 
-- **`api.py`**: O arquivo principal que inicializa o servidor web FastAPI (substituindo o antigo CLI `main.py`). Provê as portas de entrada (`/api/ingest` para processar o PDF e `/api/chat` para conversar com a Inteligência).
-- **`core/`**:
-  - `config.py`: Central de configurações e chaves de API, carregadas via variáveis de ambiente.
-- **`ingestion/`**: Onde o fluxo começa.
-  - `pdf_loader.py`: Encontra e carrega o arquivo `data/documento.pdf`, segmentando o conteúdo textual das páginas.
-- **`processing/`**: Manipulação e sanitização.
-  - `chunker.py`: Injeta metadados essenciais nos documentos extraídos baseados na regra de negócios da auditoria.
-- **`database/`**: Comunicações com vector databases.
-  - `vector_store.py`: Inicializa e gerencia a base vetorial do `ChromaDB`, configurando o esquema PDR (Parent Document Retriever) usando embeddings do Google.
-- **`llm/`**: Geração baseada em IA generativa (LangChain).
-  - `gemini_client.py`: Instancia o motor do Gemini.
-  - `prompts.py`: Mantém as rédeas de comportamento para o LLM não alucinar e atuar como um auditor.
-- **`data/`**: Pasta reservada para os arquivos PDFs (`documento.pdf` a ser lido fica aqui).
-- **`chroma_db/` e `local_store/`**: Bancos de dados persistidos localmente (gerados automaticamente).
+- **`backend/main.py`**: O arquivo principal que inicializa o servidor web FastAPI.
+- **`backend/api/`**:
+  - `routes.py`: Lida com as rotas web (`/api/ingest` para processar PDFs e `/api/chat` para conversar com a Inteligência).
+  - `models.py`: Modelos de dados usando Pydantic.
+- **`backend/core/`**:
+  - `config.py`: Central de parâmetros e configurações do motor Ollama.
+- **`backend/data_processing/`**:
+  - `pdf_loader.py`: Encontra e carrega múltiplos arquivos PDF do diretório.
+  - `chunker.py`: Fragmenta os textos e injeta metadados essenciais para identificação do arquivo.
+  - `vector_ops.py`: Inicializa e gerencia a base vetorial do `ChromaDB` (arquitetura Parent Document Retriever).
+- **`backend/ai_engine/`**: 
+  - `llm_client.py`: Instancia a comunicação direta com os Motores LLM e Embeddings via Ollama.
+  - `prompts.py`: Mantém os prompts contextualizados para que a IA atue como auditor.
 
 ### 2. Front-End (React / Vite)
 A aplicação Single Page Application (SPA).
 
 - **`frontend/`**: Concentra todo o código web do Vite com React e Tailwind CSS.
-- **`frontend/src/App.jsx`**: O painel interativo de comunicações (Interface de Chat) que segue uma estética brutalista "Retro-Governamental", focada em alto contraste.
-- **`frontend/tailwind.config.js` e `src/index.css`**: Determinam as regras visuais que dão o aspecto e padronização (como as sombras sólidas e uso das cores `stone` / dark blue).
+- **`frontend/src/App.jsx`**: O painel interativo de comunicações (Interface de Chat) com design "Retro-Governamental" focado em alto contraste.
+
+### 3. Diretórios de Dados Locais
+- **`data/raw_pdfs/`**: Diretório onde você deve colocar os PDFs (`.pdf`) para serem indexados pela API.
+- **`data/chromadb_store/`**: Banco de dados persistido e acessado localmente pelo Chroma.
 
 ---
 
 ## 🚀 Como Utilizar o Sistema
 
-Para ativar a solução por completo, deve-se inicializar essas **duas frentes de forma paralela**.
+Para ativar a solução por completo, você vai rodar essas duas frentes de forma paralela, lembrando que precisa ter o motor **Ollama** já ativo operando em plano de fundo no seu sistema.
+**https://ollama.com/download/windows**
 
 ### Passo 1: Preparação
-1. Certifique-se de ter **Python 3.10+** e **Node.js** no seu computador.
-2. Na pasta raiz (`E:\Brain-doc`), assegure-se de que o arquivo `.env` tenha a chave correta:
-3. Garanta que o documento a ser analisado exista em `data/documento.pdf`.
+1. Certifique-se de ter **Python 3.10+**, **Node.js** e o **Ollama** no seu computador.
+2. Certifique-se de que o Ollama possui os modelos instalados em sua máquina:
+   ```bash
+   ollama pull llama3
+   ollama pull nomic-embed-text
+   ```
+3. Coloque os PDFs a serem analisados em `data/raw_pdfs`.
 
 ### Passo 2: Executando o Back-End (API Python)
-Em um terminal aberto na RAIZ do ambiente (pasta onde está o arquivo `api.py`):
+Em um terminal aberto na raiz do projeto (`Brain-Docs`):
 
 ```bash
-# 1. Ativar ambiente virtual (se em Windows, opcional mas recomendado)
+# 1. Criar o ambiente virtual
+python -m venv venv
+
+# 2. Ativar ambiente virtual (Para o Windows)
 venv\Scripts\activate
 
-# 2. Instalar as atualizações / bibliotecas
-pip install -r requirements.txt
+# 3. Instalar as bibliotecas
+pip install -r backend/requirements.txt
 
-# 3. Rodar o servidor FastAPI
-python api.py
+# 4. Mover-se para a pasta backend e rodar o servidor FastAPI
+cd backend
+uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 ```
-> O terminal exibirá que o "Uvicorn running on http://0.0.0.0:8000".
 
 ### Passo 3: Executando o Front-End (Dashboard React)
-Abra uma **SEGUNDA** aba ou janela do terminal. Este terminal não deve matar o passo anterior.
+Abra uma **SEGUNDA** aba ou janela do terminal.
 
 ```bash
 # 1. Mover-se para a subpasta do Front
@@ -73,7 +83,7 @@ npm install
 npm run dev
 ```
 
-### Passo 4: Usando
-1. O Front-End abrirá o monitor em `http://localhost:5173`. Acesse em seu navegador via Browser.
-2. Com o navegador aberto, pressione primeiramente o botão **"Processar Documento"**. Isso fará o back-end ler o arquivo `data/documento.pdf` e salvar a memória RAG. (Aviso: para respeitar a cota grátis do Google Gemini de Requisições por Minuto, o sistema faz pausas inteligentes entre os lotes se houver muitas páginas).
-3. Após o encerramento do processamento com a mensagem de `Sucesso`, você estará habilitado a conversar pelo painel inferior perguntando com relação aos dados!
+### Passo 4: Operando o Sistema
+1. O Front-End abrirá seu painel no navegador em `http://localhost:5173`.
+2. Clique de cara no botão **"Processar Documento"**. Isso fará a API procurar todos os `.pdf` em `data/raw_pdfs`, processar as informações de maneira robusta, e salvar nesse banco vetorial local (você pode acompanhar este processo pelos logs no terminal da sua API).
+3. Aguarde o retorno com o aviso de 'Sucesso!'. A partir deste ponto, o chat inferior será ativado e você poderá realizar buscas cruzadas no conteúdo dos PDF's através do motor de respostas!

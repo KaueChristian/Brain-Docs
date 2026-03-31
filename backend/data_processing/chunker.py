@@ -20,16 +20,20 @@ def get_child_splitter() -> RecursiveCharacterTextSplitter:
 def inject_audit_metadata(docs: list) -> list:
     """
     Injeta metadados de auditoria simulados nos documentos carregados.
-    Na Fase 2, essa extração pode ser feita por modelos dinâmicos/OCR.
     """
+    import os
     for doc in docs:
         if not hasattr(doc, 'metadata') or doc.metadata is None:
             doc.metadata = {}
         
+        source_path = doc.metadata.get('source', 'Desconhecido')
+        nome_arquivo = os.path.basename(source_path) if source_path != 'Desconhecido' else 'Desconhecido'
+
         # Tags simuladas para a Fase 1
         doc.metadata.update({
             "jurisdicao": "BR",
             "ano_fiscal": "2024",
-            "tipo_documento": "edital"
+            "tipo_documento": "edital",
+            "nome_arquivo": nome_arquivo
         })
     return docs
