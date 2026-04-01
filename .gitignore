@@ -99,6 +99,10 @@ local_store/
 # === Documentos de Auditoria (Data) ===
 # Ignoramos os PDFs na pasta data/ para evitar subir documentos sigilosos para o GitHub
 data/*.pdf
+
+# bancos de vetores RAG locais (tamanho massivo e re-indexável)
+data/chromadb_store/
+data/parent_store/
+
 # Caso a pasta data tenha um .gitkeep para manter a estrutura da pasta, vamos não ignorá-lo:
 !data/.gitkeep
-

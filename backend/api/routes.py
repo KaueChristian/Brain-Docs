@@ -10,8 +10,8 @@ from ai_engine.prompts import get_rag_prompt
 from core.config import settings
 import os
 
-from langchain.chains.combine_documents import create_stuff_documents_chain
-from langchain.chains.retrieval import create_retrieval_chain
+from langchain_classic.chains.combine_documents import create_stuff_documents_chain
+from langchain_classic.chains.retrieval import create_retrieval_chain
 from langchain_core.prompts import PromptTemplate
 
 router = APIRouter(prefix="/api", tags=["API"])
@@ -30,8 +30,8 @@ def ingest_document():
             docs = load_pdf(target_file)
             
             # Limitando páginas por arquivo 
-            if len(docs) > 20:
-                docs = docs[:20]
+            if len(docs) > 100:
+                docs = docs[:100]
                 
             all_docs.extend(docs)
         except Exception as e:
@@ -50,6 +50,12 @@ def ingest_document():
         if collection_count > 0:
             retriever.vectorstore.delete_collection()
             retriever.vectorstore = get_vector_store()
+            
+            # Limpar blocos órfãos de indexações anteriores
+            if os.path.exists(settings.PARENT_STORE_DIR):
+                for file_name in os.listdir(settings.PARENT_STORE_DIR):
+                    if file_name.endswith(".json"):
+                        os.remove(os.path.join(settings.PARENT_STORE_DIR, file_name))
     except Exception:
         pass
         
@@ -74,7 +80,7 @@ def chat(request: ChatRequest):
     prompt = get_rag_prompt()
     
     document_prompt = PromptTemplate.from_template(
-        "Arquivo: {nome_arquivo} | Jurisdição: {jurisdicao} | Ano Fiscal: {ano_fiscal} | Tipo: {tipo_documento}\nCONTEÚDO: {page_content}"
+        "Arquivo: {nome_arquivo} | Página: {pagina} | Jurisdição: {jurisdicao} | Ano Fiscal: {ano_fiscal} | Tipo: {tipo_documento}\nCONTEÚDO: {page_content}"
     )
     
     combine_docs_chain = create_stuff_documents_chain(llm, prompt, document_prompt=document_prompt)

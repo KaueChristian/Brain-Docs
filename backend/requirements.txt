@@ -6,3 +6,4 @@ pypdf
 python-dotenv
 fastapi
 uvicorn
+langchain-ollama
