@@ -1,13 +1,19 @@
-import { useState, useRef, useEffect } from 'react';
-import { Send, FileText, Loader2, AlertCircle, CheckCircle } from 'lucide-react';
+import { useState, useRef, useEffect, type ChangeEvent } from 'react';
+import { Send, FileText, Loader2, AlertCircle, CheckCircle, Upload } from 'lucide-react';
+import { type ingestStatus, type message } from "@/types/ingest";
+import { Button } from '@/components/ui/button';
+import { Textarea } from '@/components/ui/textarea';
+import { formatFileSize, getFileTypeIcon, getPrettyFileType } from '@/utils/file_utils';
 
-export default function App() {
-  const [messages, setMessages] = useState([]);
+export const AppPage = () => {
+    
+  const [messages, setMessages] = useState<message[]>([]);
   const [input, setInput] = useState('');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isIngesting, setIsIngesting] = useState(false);
-  const [ingestStatus, setIngestStatus] = useState(null);
+  const [ingestStatus, setIngestStatus] = useState<ingestStatus>();
   const [isChatting, setIsChatting] = useState(false);
-  const messagesEndRef = useRef(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -17,22 +23,38 @@ export default function App() {
     scrollToBottom();
   }, [messages]);
 
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      setSelectedFile(e.target.files[0]);
+    }
+  };
+
   const handleIngest = async () => {
     setIsIngesting(true);
-    setIngestStatus(null);
+    setIngestStatus(undefined);
+    
+    const formData = new FormData();
+    
+    if (selectedFile) {
+      formData.append('file', selectedFile);
+    } else {
+      throw new Error("Selecione um arquivo para fazer upload");
+    }
+    
     try {
-      const res = await fetch('http://localhost:8000/api/ingest', { method: 'POST' });
+      const res = await fetch('http://localhost:8000/api/ingest', { method: 'POST', body: formData });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Erro na ingestão');
       setIngestStatus({ type: 'success', msg: data.message });
-    } catch (err) {
-      setIngestStatus({ type: 'error', msg: err.message });
+      console.log(res)
+    } catch (err: unknown) {
+      setIngestStatus({ type: 'error', msg: (err as Error).message });
     } finally {
       setIsIngesting(false);
     }
   };
 
-  const handleSendMessage = async (e) => {
+  const handleSendMessage = async (e: React.SubmitEvent) => {
     e.preventDefault();
     if (!input.trim()) return;
 
@@ -51,15 +73,15 @@ export default function App() {
       if (!res.ok) throw new Error(data.detail || 'Erro no chat');
       
       setMessages(prev => [...prev, { role: 'ai', content: data.answer }]);
-    } catch (err) {
-      setMessages(prev => [...prev, { role: 'ai', content: `[ERRO DO SISTEMA]: ${err.message}`, isError: true }]);
+    } catch (err: unknown) {
+      setMessages(prev => [...prev, { role: 'ai', content: `[ERRO DO SISTEMA]: ${(err as Error).message}`, isError: true }]);
     } finally {
       setIsChatting(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-stone-100 text-slate-800 p-4 md:p-8 font-sans flex text-slate-900 justify-center">
+    <div className="min-h-screen bg-stone-100 text-slate-800 p-4 md:p-8 font-sans flex justify-center">
       <div className="max-w-6xl w-full flex flex-col md:flex-row gap-6">
         
         {/* Sidebar */}
@@ -71,17 +93,57 @@ export default function App() {
             <p className="font-mono text-[11px] text-slate-600 uppercase mb-6 mt-3 font-bold">
               Sistema de Auditoria RAG v2.0
             </p>
-            
-            <div className="space-y-4">
-              <button 
-                onClick={handleIngest}
-                disabled={isIngesting}
-                className="w-full flex items-center justify-center gap-2 bg-slate-900 text-stone-100 font-bold py-4 px-4 border-2 border-slate-900 hover:bg-slate-800 active:translate-y-1 active:shadow-none transition-all disabled:opacity-80 rounded-sm shadow-brutal-sm disabled:shadow-none disabled:translate-y-1 uppercase text-xs tracking-wider"
+
+            <div className="my-4">
+              <input
+                id="file-upload-ipt"
+                type="file"
+                className="hidden"
+                onChange={handleFileChange}
+              />
+
+              <Button
+                variant="secondary"
+                onClick={() => document.getElementById("file-upload-ipt")?.click()}
               >
-                {isIngesting ? <Loader2 className="w-4 h-4 animate-spin text-emerald-400" /> : <FileText className="w-4 h-4 text-emerald-400" />}
-                {isIngesting ? 'Processando Lotes...' : 'Processar Documento'}
-              </button>
-              
+                <Upload className="w-4 h-4" />
+                Carregar Arquivo
+              </Button>
+            </div>
+
+            {selectedFile && (
+              <div className="mb-4 bg-stone-200 border-2 border-slate-300 p-4 rounded-sm max-w-full">
+                <div className="flex flex-col font-mono text-[10px] text-slate-700 leading-relaxed uppercase overflow-hidden">
+                  <div className="flex items-center gap-1 w-full min-w-0">
+                    <span className="shrink-0">
+                      {getFileTypeIcon(selectedFile.type)}
+                    </span>
+                    <span className="truncate" title={selectedFile.name}>
+                      {selectedFile.name}
+                    </span>
+                  </div>
+
+                  <span>
+                    <strong>Size: </strong>
+                    {formatFileSize(selectedFile.size)}
+                  </span>
+                  <span>
+                    <strong>Type: </strong>
+                    {getPrettyFileType(selectedFile.type)}
+                  </span>
+                </div>
+              </div>
+            )}
+            
+
+            <div className="space-y-4">
+                <Button onClick={handleIngest} disabled={isIngesting || !selectedFile}>
+                    {isIngesting ?
+                        <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+                        :
+                        <FileText className="w-4 h-4 text-emerald-400" />}
+                    {isIngesting ? 'Processando Lotes...' : 'Processar Documento'}
+                </Button>
               {ingestStatus && (
                 <div className={`p-3 border-2 font-mono text-xs rounded-sm shadow-brutal-sm ${ingestStatus.type === 'success' ? 'bg-emerald-100 border-emerald-900 text-emerald-900' : 'bg-red-100 border-red-900 text-red-900'}`}>
                    <div className="flex items-start gap-2">
@@ -154,23 +216,28 @@ export default function App() {
 
           {/* Input Area */}
           <form onSubmit={handleSendMessage} className="p-4 bg-stone-200 border-t-2 border-slate-900 flex gap-3 relative">
-            <div className="absolute top-0 left-0 w-full h-[2px] bg-slate-900/10"></div>
-            <input 
-              type="text" 
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="Digite sua query para a base Vetorial..."
-              disabled={isChatting}
-              className="flex-1 bg-white border-2 border-slate-900 p-4 rounded-sm font-sans text-sm shadow-[inset_2px_2px_0px_0px_rgba(0,0,0,0.1)] focus:outline-none focus:ring-0 placeholder-slate-400 font-medium"
+            <Textarea
+                autoComplete="off"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder="Faça sua pergunta"
+                disabled={isChatting}
+                onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault()
+                    e.currentTarget.form?.requestSubmit()
+                    }
+                }}
             />
-            <button 
-              type="submit"
-              disabled={isChatting || !input.trim()}
-              className="bg-emerald-600 text-stone-100 px-8 py-2 border-2 border-slate-900 rounded-sm font-bold uppercase text-xs tracking-wider shadow-brutal-sm hover:bg-emerald-500 active:translate-y-1 active:shadow-none transition-all disabled:opacity-50 disabled:translate-y-0 disabled:shadow-brutal-sm flex items-center gap-2"
+            <Button
+                variant={'secondary'}
+                className={"w-fit"}
+                type='submit'
+                disabled={isChatting || !input.trim()}
             >
-              <Send className="w-4 h-4" />
-              <span>Executar</span>
-            </button>
+                <Send className="w-4 h-4" />
+                Executar
+            </Button>
           </form>
 
         </div>
