@@ -10,6 +10,7 @@ from data_processing.chunker import get_parent_splitter, get_child_splitter
 from ai_engine.llm_client import get_embeddings
 
 os.makedirs(settings.CHROMA_PERSIST_DIR, exist_ok=True)
+os.makedirs(settings.DATA_DIR, exist_ok=True)
 
 # Store para armazenamento persistente em disco (Documento Pai)
 class PersistentDocStore(BaseStore[str, Document]):
