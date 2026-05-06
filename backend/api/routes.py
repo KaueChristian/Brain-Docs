@@ -5,7 +5,8 @@ from api.models import ChatRequest, ChatResponse
 from agents.models.base_agent import BaseAgent
 from agents.pdf_agent import PDFAgent
 from agents.txt_agent import TXTAgent
-from data_processing.file_loaders import load_pdf
+from agents.json_agent import JSONAgent
+from data_processing.file_loaders import load_json
 from data_processing.chunker import inject_audit_metadata
 from data_processing.vector_ops import get_parent_document_retriever, get_vector_store
 from ai_engine.llm_client import get_llm
@@ -22,15 +23,18 @@ router = APIRouter(prefix="/api", tags=["API"])
 @router.post("/ingest")
 def ingest_document(file: UploadFile = File(...)):
     if not file:
-            raise HTTPException(status_code=404, detail="ERRO: Nenhum arquivo PDF encontrado na pasta de dados.")
+        raise HTTPException(status_code=404, detail="ERRO: Nenhum arquivo PDF encontrado na pasta de dados.")
 
-    agent: BaseAgent = None
+    AGENT_REGISTRY = {
+        "pdf": PDFAgent,
+        "txt": TXTAgent,
+        "json": JSONAgent
+    }
     
-    match file.filename.split(".")[-1]:
-        case "txt": agent = TXTAgent(file)
-        case "pdf": agent = PDFAgent(file)
-        case _:
-            return {"status": "error", "message": "extensão de arquivo invalida para processamento", "pages_processed": 0}    
+    agent = AGENT_REGISTRY.get(file.filename.split(".")[-1])(file)
+
+    if not agent:
+        return {"status": "error", "message": "extensão de arquivo invalida para processamento", "pages_processed": 0}    
 
     return agent.process()
 
