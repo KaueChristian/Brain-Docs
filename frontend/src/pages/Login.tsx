@@ -1,5 +1,4 @@
-import { Button } from "@/components/ui/button"
-import { CheckCircle2, File, Info } from "lucide-react"
+
 import logo from "@/assets/logo_lineart_white.png"
 import { Input } from "@/components/ui/input"
 

@@ -11,6 +11,7 @@ class Settings:
 
     DATA_DIR = os.getenv("DATA_DIR", "../data/raw_pdfs")
     CHROMA_PERSIST_DIR = os.getenv("CHROMA_PERSIST_DIR", "../data/chromadb_store")
+    STRUCTURED_DATA_DIR = os.getenv("STRUCTURED_DATA_DIR", "../data/structured")
     PARENT_STORE_DIR = os.getenv("PARENT_STORE_DIR", "../data/parent_store")
     
     PARENT_CHUNK_SIZE = int(os.getenv("PARENT_CHUNK_SIZE", "1000"))

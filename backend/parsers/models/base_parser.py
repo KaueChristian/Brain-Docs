@@ -4,7 +4,7 @@ from core.config import settings
 import shutil
 import os
 
-class BaseAgent(ABC):
+class BaseParser(ABC):
     def __init__(self, file: UploadFile):
         super().__init__()
         dest_path = os.path.join(settings.DATA_DIR, file.filename)

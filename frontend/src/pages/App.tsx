@@ -9,7 +9,7 @@ export const AppPage = () => {
     
   const [messages, setMessages] = useState<message[]>([]);
   const [input, setInput] = useState('');
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [isIngesting, setIsIngesting] = useState(false);
   const [ingestStatus, setIngestStatus] = useState<ingestStatus>();
   const [isChatting, setIsChatting] = useState(false);
@@ -25,7 +25,7 @@ export const AppPage = () => {
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      setSelectedFile(e.target.files[0]);
+      setSelectedFiles(Array.from(e.target.files));
     }
   };
 
@@ -35,10 +35,12 @@ export const AppPage = () => {
     
     const formData = new FormData();
     
-    if (selectedFile) {
-      formData.append('file', selectedFile);
+    if (selectedFiles.length > 0) {
+      selectedFiles.forEach(file => {
+        formData.append('files', file);
+      });
     } else {
-      throw new Error("Selecione um arquivo para fazer upload");
+      throw new Error("Selecione pelo menos um arquivo para fazer upload");
     }
     
     try {
@@ -98,6 +100,7 @@ export const AppPage = () => {
               <input
                 id="file-upload-ipt"
                 type="file"
+                multiple
                 className="hidden"
                 onChange={handleFileChange}
               />
@@ -111,33 +114,37 @@ export const AppPage = () => {
               </Button>
             </div>
 
-            {selectedFile && (
-              <div className="mb-4 bg-stone-200 border-2 border-slate-300 p-4 rounded-sm max-w-full">
-                <div className="flex flex-col font-mono text-[10px] text-slate-700 leading-relaxed uppercase overflow-hidden">
-                  <div className="flex items-center gap-1 w-full min-w-0">
-                    <span className="shrink-0">
-                      {getFileTypeIcon(selectedFile.type)}
-                    </span>
-                    <span className="truncate" title={selectedFile.name}>
-                      {selectedFile.name}
-                    </span>
-                  </div>
+            {selectedFiles.length > 0 && (
+              <div className="mb-4 bg-stone-200 border-2 border-slate-300 p-4 rounded-sm max-w-full flex flex-col gap-3 max-h-48 overflow-y-auto">
+                {selectedFiles.map((selectedFile, idx) => (
+                  <div key={idx} className="flex flex-col font-mono text-[10px] text-slate-700 leading-relaxed uppercase overflow-hidden border-b border-slate-300 pb-2 last:border-0 last:pb-0">
+                    <div className="flex items-center gap-1 w-full min-w-0">
+                      <span className="shrink-0">
+                        {getFileTypeIcon(selectedFile.type)}
+                      </span>
+                      <span className="truncate" title={selectedFile.name}>
+                        {selectedFile.name}
+                      </span>
+                    </div>
 
-                  <span>
-                    <strong>Size: </strong>
-                    {formatFileSize(selectedFile.size)}
-                  </span>
-                  <span>
-                    <strong>Type: </strong>
-                    {getPrettyFileType(selectedFile.type)}
-                  </span>
-                </div>
+                    <div className="flex gap-4">
+                        <span>
+                          <strong>Size: </strong>
+                          {formatFileSize(selectedFile.size)}
+                        </span>
+                        <span>
+                          <strong>Type: </strong>
+                          {getPrettyFileType(selectedFile.type)}
+                        </span>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
             
 
             <div className="space-y-4">
-                <Button onClick={handleIngest} disabled={isIngesting || !selectedFile}>
+                <Button onClick={handleIngest} disabled={isIngesting || selectedFiles.length === 0}>
                     {isIngesting ?
                         <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
                         :

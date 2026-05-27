@@ -1,15 +1,15 @@
 import os
 import time
 
-from agents.models.base_agent import BaseAgent
-from agents.models.exceptions import InvalidAgentError
+from backend.parsers.models.base_parser import BaseParser
+from parsers.models.exceptions import InvalidAgentError
 from data_processing.file_loaders import load_txt
 from data_processing.chunker import inject_audit_metadata
 from data_processing.vector_ops import get_parent_document_retriever, get_vector_store
 from core.config import settings
 
 
-class TXTAgent(BaseAgent):
+class TXTAgent(BaseParser):
     def __init__(self, file):
         super().__init__(file)
 

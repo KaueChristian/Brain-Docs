@@ -3,22 +3,13 @@ from langchain_community.docstore.document import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pypdf import PdfReader
 
+from data_processing.ocr_pipeline import extract_text_from_pdf
+
 def load_pdf(file_like) -> list:
-    reader = PdfReader(file_like)
-    docs = []
-
-    for i, page in enumerate(reader.pages):
-        text = page.extract_text()
-        
-        if text and text.strip():
-            docs.append(
-                Document(
-                    page_content=text,
-                    metadata={"page": i}
-                )
-            )
-
-    return docs
+    """
+    Delega a leitura do PDF para o pipeline condicional (PyPDF para nativos, docTR para escaneados).
+    """
+    return extract_text_from_pdf(file_like)
 
 def load_txt(file_like) -> list:
     content = file_like.read()
