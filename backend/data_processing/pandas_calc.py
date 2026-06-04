@@ -64,6 +64,73 @@ def get_pandas_audit_agent():
         verbose=True,
         allow_dangerous_code=True,
         max_iterations=5,
+        return_intermediate_steps=True,
     )
     
     return agent
+
+def run_tabular_query(query: str, history = None) -> dict:
+    """
+    Executa uma query tabular tratando a pergunta para evitar alucinações e capturando
+    os logs de execução (código python executado).
+    """
+    agent = get_pandas_audit_agent()
+    if not agent:
+        return {
+            "answer": "Nenhuma planilha ou dados estruturados foram importados ainda.",
+            "logs": ["Nenhum dataframe disponível em memória."]
+        }
+    
+    llm = get_llm(temperature=0.0)
+    
+    # Se houver histórico, formatar para contextualizar a pergunta do usuário
+    history_context = ""
+    if history:
+        history_context = "\n".join([
+            f"{msg.role if hasattr(msg, 'role') else msg.get('role')}: {msg.content if hasattr(msg, 'content') else msg.get('content')}"
+            for msg in history
+        ])
+        
+    treatment_prompt = f"""Você é um analista de dados especialista em preparar instruções precisas para agentes de Pandas.
+Dada a pergunta do usuário e o histórico de conversa, gere uma instrução direta, clara e detalhada para filtrar, agrupar ou calcular dados em um DataFrame do Pandas.
+Evite qualquer ambiguidade. Especifique claramente as colunas e os cálculos desejados com base no que foi perguntado.
+Não escreva código Python, apenas descreva a ação a ser executada em linguagem natural.
+
+Histórico:
+{history_context}
+
+Pergunta: {query}
+
+Instrução Tratada:"""
+    
+    try:
+        treated_response = llm.invoke(treatment_prompt)
+        treated_query = treated_response.content if hasattr(treated_response, "content") else str(treated_response)
+        treated_query = treated_query.strip()
+    except Exception as e:
+        print(f"Erro ao tratar query tabular com LLM, usando original: {e}")
+        treated_query = query
+
+    print(f"[Pandas] Query tratada: '{treated_query}'")
+    
+    try:
+        result = agent.invoke({"input": treated_query})
+        answer = result.get("output", "")
+        
+        # Extrair logs de execução
+        logs = []
+        intermediate_steps = result.get("intermediate_steps", [])
+        for action, action_out in intermediate_steps:
+            tool_input = getattr(action, "tool_input", "")
+            logs.append(f"Código executado:\n{tool_input}\nResultado:\n{action_out}")
+            
+        return {
+            "answer": answer,
+            "logs": logs
+        }
+    except Exception as e:
+        return {
+            "answer": f"Ocorreu um erro ao processar os dados tabulares: {str(e)}",
+            "logs": [f"Erro na execução: {str(e)}"]
+        }
+

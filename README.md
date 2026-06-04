@@ -68,26 +68,42 @@ Você vai rodar duas frentes em paralelo. Pré-requisito: **Ollama** ativo em pl
 
 ### Passo 1: Preparação
 1. Certifique-se de ter **Python 3.10+**, **Node.js** e o **Ollama** instalados.
-2. Baixe os modelos necessários:
+2. Baixe os modelos necessários (por padrão utilizaremos o `llama3.1` e o `nomic-embed-text`):
    ```bash
-   ollama pull llama3
+   ollama pull llama3.1
    ollama pull nomic-embed-text
    ```
 
 ### Passo 2: Executando o Back-End
 
-```bash
-# 1. Criar e ativar o ambiente virtual
-python -m venv venv
-venv\Scripts\activate  # Windows
+1. Crie um arquivo `.env` dentro do diretório `backend/` com as seguintes configurações:
+   ```env
+   # URL do Ollama (Local)
+   OLLAMA_BASE_URL=http://localhost:11434
 
-# 2. Instalar as dependências
-pip install -r backend/requirements.txt
+   # Modelos a serem utilizados
+   OLLAMA_LLM_MODEL=llama3.1
+   OLLAMA_EMBEDDING_MODEL=nomic-embed-text
 
-# 3. Rodar o servidor
-cd backend
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload
-```
+   # [Opcional] Configurações do LangChain / LangSmith para monitoramento das chamadas da LLM
+   LANGCHAIN_TRACING_V2=true
+   LANGCHAIN_PROJECT=brain-docs
+   LANGCHAIN_API_KEY=sua_api_key_aqui
+   ```
+
+2. Crie e ative o ambiente virtual, instale as dependências e rode o servidor:
+   ```bash
+   # Criar e ativar o ambiente virtual
+   python -m venv venv
+   venv\Scripts\activate  # Windows
+
+   # Instalar as dependências
+   pip install -r backend/requirements.txt
+
+   # Rodar o servidor FastAPI
+   cd backend
+   uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+   ```
 
 ### Passo 3: Executando o Front-End
 
@@ -99,6 +115,8 @@ npm install      # somente na primeira vez
 npm run dev
 ```
 
+O front-end estará disponível em `http://localhost:5173` e se comunicará com o back-end rodando por padrão em `http://localhost:8000`.
+
 ### Passo 4: Operando o Sistema
 
 1. Acesse o painel em `http://localhost:5173`.
@@ -106,19 +124,42 @@ npm run dev
 3. Clique em **"Processar Documentos"**. A API roteia automaticamente:
    - **PDF / TXT** → OCR Pipeline → vetorizado no ChromaDB.
    - **CSV / JSON** → salvo em `data/structured/` para o agente Pandas.
-4. Após o retorno de sucesso, use o **Terminal de Consulta** para fazer perguntas. O agente ReAct decide automaticamente se busca nos documentos textuais ou calcula algo nas planilhas.
+4. Após o retorno de sucesso, use o **Terminal de Consulta** para fazer perguntas. O agente ReAct decide automaticamente se busca nos documentos textuais (RAG), executa cálculos com o DataFrame das planilhas, ou se atua em modo híbrido comparando os dois.
 
 ---
 
 ## 🧪 Rodando os Testes
 
+O projeto possui diferentes suítes de testes automatizados para validar a ingestão de documentos, o pipeline condicional de OCR e a inteligência de roteamento do chat.
+
+Para rodar todos os testes, execute a partir do diretório `backend`:
+
 ```bash
 cd backend
-python -m pytest tests/test_ingestion.py -v
+python -m pytest -v
 ```
 
-Testes incluídos:
-- Upload de PDF individual
-- Upload de CSV individual (verificando rota para Pandas)
-- Upload simultâneo de múltiplos arquivos (PDF + CSV na mesma requisição)
-- Requisição sem arquivo (validação de erro 422)
+### Detalhamento dos Testes:
+
+1. **Teste de Ingestão (`backend/tests/test_ingestion.py`)**:
+   - Valida o upload de PDF individual e sua correta vetorização.
+   - Testa a ingestão de planilhas CSV/JSON que vão para a pasta de dados estruturados.
+   - Testa o upload concorrente de múltiplos arquivos na mesma requisição.
+   - Garante que a requisição sem arquivo retorne o erro apropriado (`422 Unprocessable Entity`).
+
+2. **Teste de Chat e Roteamento (`backend/tests/test_chat_refactored.py`)**:
+   - Utiliza mocks para a LLM, retriever e motor Pandas para simular o comportamento de rotas da API `/api/chat`.
+   - Cobre o fluxo **TABULAR** (perguntas direcionadas ao cálculo em planilhas).
+   - Cobre o fluxo **SEMANTIC** (perguntas que ativam a busca semântica em PDFs/documentos via RAG).
+   - Cobre o fluxo **HYBRID** (perguntas que comparam os resultados numéricos do Pandas com as cláusulas textuais dos contratos RAG).
+
+3. **Teste do Pipeline de OCR (`backend/tests/test_ocr_pipeline.py`)**:
+   - Valida o limiar condicional do OCR: arquivos PDF com mais de 50 caracteres por página usam o leitor nativo PyPDF (rápido), enquanto páginas escaneadas (<= 50 caracteres) acionam o pipeline OCR pesado via **docTR + OpenCV**.
+   - Valida a remoção e filtro automático de páginas em branco.
+
+### Diagnóstico de Integração com LangSmith:
+Para validar de forma independente a comunicação e envio de logs de tracing das suas chamadas de LLM para a plataforma LangSmith, execute o script de diagnóstico a partir do diretório `backend`:
+
+```bash
+python test_langsmith.py
+```
