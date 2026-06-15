@@ -44,7 +44,7 @@ export const AppPage = () => {
     }
     
     try {
-      const res = await fetch('http://localhost:8000/api/ingest', { method: 'POST', body: formData });
+      const res = await fetch('/api/ingest', { method: 'POST', body: formData });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Erro na ingestão');
       setIngestStatus({ type: 'success', msg: data.message });
@@ -66,7 +66,7 @@ export const AppPage = () => {
     setIsChatting(true);
 
     try {
-      const res = await fetch('http://localhost:8000/api/chat', {
+      const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question: userMsg })

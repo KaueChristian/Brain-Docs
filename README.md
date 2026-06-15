@@ -63,18 +63,50 @@ Parsers responsáveis por preparar os documentos para vetorização no ChromaDB:
 
 ## 🚀 Como Utilizar o Sistema
 
-Você vai rodar duas frentes em paralelo. Pré-requisito: **Ollama** ativo em plano de fundo.
+Existem duas formas de rodar o sistema: utilizando **Docker Compose** (altamente recomendado por ser mais simples e isolado) ou configurando **manualmente** em sua máquina física.
+
+Em ambos os casos, o pré-requisito é ter o **Ollama** ativo em segundo plano no host com os modelos necessários baixados:
 **https://ollama.com/download/windows**
 
-### Passo 1: Preparação
-1. Certifique-se de ter **Python 3.10+**, **Node.js** e o **Ollama** instalados.
-2. Baixe os modelos necessários (por padrão utilizaremos o `llama3.1` e o `nomic-embed-text`):
-   ```bash
-   ollama pull llama3.1
-   ollama pull nomic-embed-text
-   ```
+```bash
+ollama pull llama3.1
+ollama pull nomic-embed-text
+```
 
-### Passo 2: Executando o Back-End
+---
+
+### 🐳 Opção A: Executando com Docker (Recomendado)
+
+Esta opção instala, orquestra e configura automaticamente o Back-End (FastAPI) e o Front-End (React + Nginx) em um único comando.
+
+#### Passo 1: Iniciar os containers
+Abra o terminal na raiz do projeto e execute:
+```bash
+docker compose up --build -d
+```
+*(Nota: O build inicial do backend pode demorar alguns minutos para baixar pacotes de Deep Learning e OCR como PyTorch, docTR e OpenCV).*
+
+#### Passo 2: Acessar a aplicação
+- O **Front-End** estará disponível em: [http://localhost](http://localhost) (porta padrão `80`).
+- O **Back-End** (FastAPI) estará disponível em: [http://localhost:8000](http://localhost:8000).
+
+*Observação sobre o Ollama:* O backend dentro do container se comunicará automaticamente com o Ollama instalado no seu host através de `http://host.docker.internal:11434`, usufruindo da aceleração por GPU da sua máquina local.
+
+Para rodar os testes automatizados diretamente dentro do container do backend:
+```bash
+docker compose exec backend pytest -v
+```
+
+---
+
+### 💻 Opção B: Executando Manualmente (Sem Docker)
+
+Se preferir rodar as frentes localmente na sua máquina física:
+
+#### Passo 1: Preparação
+1. Certifique-se de ter **Python 3.10+** e **Node.js** instalados.
+
+#### Passo 2: Executando o Back-End
 
 1. Crie um arquivo `.env` dentro do diretório `backend/` com as seguintes configurações:
    ```env
@@ -117,9 +149,11 @@ npm run dev
 
 O front-end estará disponível em `http://localhost:5173` e se comunicará com o back-end rodando por padrão em `http://localhost:8000`.
 
-### Passo 4: Operando o Sistema
+---
 
-1. Acesse o painel em `http://localhost:5173`.
+### ⚙️ Passo 4: Operando o Sistema
+
+1. Acesse o painel em [http://localhost](http://localhost) (se estiver usando a versão **Docker**) ou [http://localhost:5173](http://localhost:5173) (se estiver rodando **manualmente**).
 2. Clique em **"Carregar Arquivo"** — é possível selecionar **múltiplos arquivos** de uma vez (PDFs, TXTs, CSVs ou JSONs).
 3. Clique em **"Processar Documentos"**. A API roteia automaticamente:
    - **PDF / TXT** → OCR Pipeline → vetorizado no ChromaDB.

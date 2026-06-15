@@ -1,0 +1,12 @@
+venv/
+.venv/
+__pycache__/
+.pytest_cache/
+.env
+.env.local
+tests/.pytest_cache/
+*.pyc
+*.pyo
+*.pyd
+.git
+.github
