@@ -77,3 +77,32 @@ def get_parent_document_retriever() -> ParentDocumentRetriever:
     )
     
     return retriever
+
+def delete_file_from_retriever(retriever, filename: str):
+    """
+    Remove todos os registros (documentos filhos e pais) correspondentes 
+    ao nome do arquivo informado para evitar duplicidade na indexação.
+    """
+    vectorstore = retriever.vectorstore
+    try:
+        # Busca fatias filhas filtrando por nome_arquivo nos metadados
+        results = vectorstore.get(where={"nome_arquivo": filename})
+        ids = results.get("ids", [])
+        metadatas = results.get("metadatas", [])
+        
+        if ids:
+            print(f"[vector_ops] Removendo {len(ids)} fatias anteriores do arquivo '{filename}'...")
+            
+            # Coleta os IDs únicos dos documentos pais correspondentes
+            parent_ids = list(set([m.get("doc_id") for m in metadatas if m and "doc_id" in m]))
+            
+            # Remove fatias filhas do ChromaDB
+            vectorstore.delete(ids=ids)
+            
+            # Remove documentos pais do persistent docstore
+            if parent_ids:
+                print(f"[vector_ops] Removendo {len(parent_ids)} documentos pais do store...")
+                retriever.docstore.mdelete(parent_ids)
+    except Exception as e:
+        print(f"[vector_ops] Erro ao tentar remover registros do arquivo '{filename}': {e}")
+

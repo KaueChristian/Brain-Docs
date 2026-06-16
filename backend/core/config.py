@@ -16,7 +16,7 @@ class Settings:
     PARENT_STORE_DIR = os.getenv("PARENT_STORE_DIR", "../data/parent_store")
     
     PARENT_CHUNK_SIZE = int(os.getenv("PARENT_CHUNK_SIZE", "1000"))
-    CHILD_CHUNK_SIZE = int(os.getenv("CHILD_CHUNK_SIZE", "150"))
+    CHILD_CHUNK_SIZE = int(os.getenv("CHILD_CHUNK_SIZE", "200"))
 
 settings = Settings()
 

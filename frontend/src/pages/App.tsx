@@ -71,10 +71,17 @@ export const AppPage = () => {
     setIsChatting(true);
 
     try {
+      const historyPayload = messages
+        .filter(m => !m.isError)
+        .map(m => ({
+          role: m.role === 'ai' ? 'assistant' : 'user',
+          content: m.content
+        }));
+
       const res = await fetch('http://localhost:8000/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: userMsg })
+        body: JSON.stringify({ question: userMsg, history: historyPayload })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Erro no chat');

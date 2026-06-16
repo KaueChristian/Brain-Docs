@@ -5,7 +5,7 @@ from backend.parsers.models.base_parser import BaseParser
 from parsers.models.exceptions import InvalidAgentError
 from data_processing.file_loaders import load_pdf
 from data_processing.chunker import inject_audit_metadata
-from data_processing.vector_ops import get_parent_document_retriever, get_vector_store
+from data_processing.vector_ops import get_parent_document_retriever, get_vector_store, delete_file_from_retriever
 from core.config import settings
 
 
@@ -40,28 +40,15 @@ class PDFAgent(BaseParser):
             if hasattr(d, "page_content") and d.page_content and d.page_content.strip()
         ]
 
-        docs_with_metadata = inject_audit_metadata(docs)
+        docs_with_metadata = inject_audit_metadata(docs, self.filename)
 
         retriever = get_parent_document_retriever()
 
-        # Reset do repositório
+        # Reset incremental do arquivo correspondente
         try:
-            collection_count = (
-                len(retriever.vectorstore.get()["ids"])
-                if hasattr(retriever.vectorstore, "get")
-                else 0
-            )
-
-            if collection_count > 0:
-                retriever.vectorstore.delete_collection()
-                retriever.vectorstore = get_vector_store()
-
-                if os.path.exists(settings.PARENT_STORE_DIR):
-                    for file_name in os.listdir(settings.PARENT_STORE_DIR):
-                        if file_name.endswith(".json"):
-                            os.remove(os.path.join(settings.PARENT_STORE_DIR, file_name))
-        except Exception:
-            pass
+            delete_file_from_retriever(retriever, self.filename)
+        except Exception as e:
+            print(f"Erro ao limpar registros anteriores de {self.filename}: {e}")
 
         # Indexação
         batch_size = 2

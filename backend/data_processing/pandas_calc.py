@@ -58,6 +58,15 @@ def get_pandas_audit_agent():
         
     llm = get_llm(temperature=0.0)
     
+    suffix = """
+Instruções importantes de execução:
+1. Sempre verifique e entenda as colunas do(s) DataFrame(s) disponível(is) antes de realizar os cálculos. O(s) DataFrame(s) fornecido(s) possui(em) nomes.
+2. Escreva código Python limpo e direto usando pandas. 
+3. Você deve OBRIGATORIAMENTE imprimir o resultado final com a função print() em sua última ação. O resultado impresso será capturado como resposta.
+4. Nunca assuma nomes de colunas que não existam. Verifique os dados primeiro se necessário.
+5. Se a instrução do usuário não puder ser atendida com o DataFrame atual, forneça uma justificativa clara e retorne a resposta final.
+"""
+
     agent = create_pandas_dataframe_agent(
         llm,
         dfs if len(dfs) > 1 else dfs[0],
@@ -65,6 +74,7 @@ def get_pandas_audit_agent():
         allow_dangerous_code=True,
         max_iterations=5,
         return_intermediate_steps=True,
+        suffix=suffix
     )
     
     return agent
@@ -83,6 +93,16 @@ def run_tabular_query(query: str, history = None) -> dict:
     
     llm = get_llm(temperature=0.0)
     
+    # Obter informações das colunas das planilhas para ajudar no tratamento
+    dfs = get_all_dataframes()
+    dfs_info = []
+    for df in dfs:
+        name = getattr(df, "name", "DataFrame")
+        columns = list(df.columns)
+        head_sample = df.head(2).to_dict(orient="records")
+        dfs_info.append(f"Planilha: {name}\nColunas: {columns}\nAmostra: {head_sample}")
+    dfs_context = "\n\n".join(dfs_info)
+
     # Se houver histórico, formatar para contextualizar a pergunta do usuário
     history_context = ""
     if history:
@@ -92,8 +112,11 @@ def run_tabular_query(query: str, history = None) -> dict:
         ])
         
     treatment_prompt = f"""Você é um analista de dados especialista em preparar instruções precisas para agentes de Pandas.
-Dada a pergunta do usuário e o histórico de conversa, gere uma instrução direta, clara e detalhada para filtrar, agrupar ou calcular dados em um DataFrame do Pandas.
-Evite qualquer ambiguidade. Especifique claramente as colunas e os cálculos desejados com base no que foi perguntado.
+Você tem acesso às seguintes planilhas carregadas no sistema:
+{dfs_context}
+
+Dada a pergunta do usuário, as planilhas acima e o histórico de conversa, gere uma instrução direta, clara e detalhada para filtrar, agrupar ou calcular dados em um DataFrame do Pandas.
+Evite qualquer ambiguidade. Especifique claramente as colunas e os cálculos desejados com base no que foi perguntado e nas colunas existentes nas planilhas.
 Não escreva código Python, apenas descreva a ação a ser executada em linguagem natural.
 
 Histórico:

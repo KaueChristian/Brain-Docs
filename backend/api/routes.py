@@ -217,7 +217,14 @@ Nao retorne nada alem do JSON estruturado.
 
             sources.append(SourceItem(content=content, filename=filename, page=page))
 
-        context_str = "\n\n---\n\n".join([src.content for src in sources])
+        context_parts = []
+        for src in sources:
+            meta_header = f"[Arquivo: {src.filename}"
+            if src.page is not None:
+                meta_header += f", Página: {src.page}"
+            meta_header += "]"
+            context_parts.append(f"{meta_header}\n{src.content}")
+        context_str = "\n\n---\n\n".join(context_parts)
         
         system_content = f"""Voce e um assistente de auditoria inteligente da central do sistema 'Brain-Docs'.
 Sua responsabilidade e responder a pergunta do usuario utilizando as informacoes do contexto extraido de arquivos privados fornecido abaixo.
@@ -273,7 +280,14 @@ Documentos/Contexto:
 
             sources.append(SourceItem(content=content, filename=filename, page=page))
 
-        context_str = "\n\n---\n\n".join([src.content for src in sources])
+        context_parts = []
+        for src in sources:
+            meta_header = f"[Arquivo: {src.filename}"
+            if src.page is not None:
+                meta_header += f", Página: {src.page}"
+            meta_header += "]"
+            context_parts.append(f"{meta_header}\n{src.content}")
+        context_str = "\n\n---\n\n".join(context_parts)
 
         pandas_res = run_tabular_query(question, history)
         pandas_answer = pandas_res["answer"]

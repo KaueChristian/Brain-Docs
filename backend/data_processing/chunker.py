@@ -13,11 +13,11 @@ def get_child_splitter() -> RecursiveCharacterTextSplitter:
     """Retorna o text splitter configurado para os Documentos Filhos."""
     return RecursiveCharacterTextSplitter(
         chunk_size=settings.CHILD_CHUNK_SIZE,
-        chunk_overlap=25,
+        chunk_overlap=50,
         length_function=len,
     )
 
-def inject_audit_metadata(docs: list) -> list:
+def inject_audit_metadata(docs: list, filename: str = None) -> list:
     """
     Injeta metadados de auditoria simulados nos documentos carregados.
     """
@@ -26,7 +26,7 @@ def inject_audit_metadata(docs: list) -> list:
         if not hasattr(doc, 'metadata') or doc.metadata is None:
             doc.metadata = {}
         
-        source_path = doc.metadata.get('source', 'Desconhecido')
+        source_path = doc.metadata.get('source', filename or 'Desconhecido')
         nome_arquivo = os.path.basename(source_path) if source_path != 'Desconhecido' else 'Desconhecido'
         pagina = doc.metadata.get('page', 'Desconhecida')
 
