@@ -1,0 +1,14 @@
+torch
+torchvision
+opencv-python-headless
+python-doctr[torch]
+
+langchain
+langchain-community
+langchain-chroma
+langchain-experimental
+langchain-ollama
+
+chromadb
+pandas
+pypdf

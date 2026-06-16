@@ -27,6 +27,7 @@ services:
     env_file:
       - ./backend/.env.docker
     volumes:
+      - ./backend:/app/backend
       # Mapeia a pasta local de dados para persistir banco ChromaDB, PDFs brutos e planilhas processadas
       - ./data:/app/data
     extra_hosts:
@@ -43,7 +44,7 @@ services:
     container_name: brain-docs-frontend
     restart: unless-stopped
     ports:
-      - "80:80"
+      - "8080:80"
     depends_on:
       - backend
 

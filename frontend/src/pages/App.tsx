@@ -1,12 +1,16 @@
 import { useState, useRef, useEffect, type ChangeEvent } from 'react';
-import { Send, FileText, Loader2, AlertCircle, CheckCircle, Upload } from 'lucide-react';
+import { Send, FileText, Loader2, AlertCircle, CheckCircle, Upload, LogOut } from 'lucide-react';
 import { type ingestStatus, type message } from "@/types/ingest";
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { formatFileSize, getFileTypeIcon, getPrettyFileType } from '@/utils/file_utils';
+import logo from "@/assets/logo_lineart_white.png"
+import { useAuth } from '@/hooks/AuthHook';
 
-export const AppPage = () => {
-    
+export const AppPage = () => {  
+
+  const { setIsLogged } = useAuth();
+
   const [messages, setMessages] = useState<message[]>([]);
   const [input, setInput] = useState('');
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
@@ -14,6 +18,7 @@ export const AppPage = () => {
   const [ingestStatus, setIngestStatus] = useState<ingestStatus>();
   const [isChatting, setIsChatting] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -44,7 +49,7 @@ export const AppPage = () => {
     }
     
     try {
-      const res = await fetch('/api/ingest', { method: 'POST', body: formData });
+      const res = await fetch('http://localhost:8000/api/ingest', { method: 'POST', body: formData });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Erro na ingestão');
       setIngestStatus({ type: 'success', msg: data.message });
@@ -66,7 +71,7 @@ export const AppPage = () => {
     setIsChatting(true);
 
     try {
-      const res = await fetch('/api/chat', {
+      const res = await fetch('http://localhost:8000/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question: userMsg })
@@ -79,93 +84,111 @@ export const AppPage = () => {
       setMessages(prev => [...prev, { role: 'ai', content: `[ERRO DO SISTEMA]: ${(err as Error).message}`, isError: true }]);
     } finally {
       setIsChatting(false);
+      inputRef.current?.focus();
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await fetch('http://localhost:8000/users/logout', {
+        method: 'POST',
+        credentials: 'include'
+      });
+    } catch (err) {
+      console.error("Erro ao comunicar com o servidor de autenticação:", err);
+    } finally {
+      setIsLogged(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-stone-100 text-slate-800 p-4 md:p-8 font-sans flex justify-center">
+    <div className="w-full text-slate-800 font-sans flex justify-center">
       <div className="max-w-6xl w-full flex flex-col md:flex-row gap-6">
         
         {/* Sidebar */}
-        <div className="w-full md:w-1/3 flex flex-col gap-6">
-          <div className="bg-white border-2 border-slate-900 shadow-brutal p-5 rounded-sm">
-            <h1 className="text-2xl font-bold uppercase tracking-tight text-slate-900 mb-1 border-b-[3px] border-slate-900 pb-3">
+        <div className="w-full md:w-fit flex flex-col bg-white border-2 border-slate-900 shadow-brutal p-5 rounded-sm">
+          <span className='border-b-[3px] border-slate-900 flex items-center gap-2 pb-4'>
+            <img src={logo} className="h-10 invert"/>
+            <h1 className="text-2xl font-bold uppercase tracking-tight text-slate-900">
               Brain-Docs
             </h1>
-            <p className="font-mono text-[11px] text-slate-600 uppercase mb-6 mt-3 font-bold">
-              Sistema de Auditoria RAG v2.0
-            </p>
+          </span>
+          <p className="font-mono text-[11px] text-slate-600 uppercase mt-3 font-bold">
+            Sistema de Auditoria RAG v2.0
+          </p>
 
-            <div className="my-4">
-              <input
-                id="file-upload-ipt"
-                type="file"
-                multiple
-                className="hidden"
-                onChange={handleFileChange}
-              />
+          <div className="my-4">
+            <input
+              id="file-upload-ipt"
+              type="file"
+              multiple
+              className="hidden"
+              onChange={handleFileChange}
+            />
 
-              <Button
-                variant="secondary"
-                onClick={() => document.getElementById("file-upload-ipt")?.click()}
-              >
-                <Upload className="w-4 h-4" />
-                Carregar Arquivo
-              </Button>
-            </div>
+            <Button
+              variant="secondary"
+              onClick={() => document.getElementById("file-upload-ipt")?.click()}
+            >
+              <Upload className="w-4 h-4" />
+              Carregar Arquivo
+            </Button>
+          </div>
 
-            {selectedFiles.length > 0 && (
-              <div className="mb-4 bg-stone-200 border-2 border-slate-300 p-4 rounded-sm max-w-full flex flex-col gap-3 max-h-48 overflow-y-auto">
-                {selectedFiles.map((selectedFile, idx) => (
-                  <div key={idx} className="flex flex-col font-mono text-[10px] text-slate-700 leading-relaxed uppercase overflow-hidden border-b border-slate-300 pb-2 last:border-0 last:pb-0">
-                    <div className="flex items-center gap-1 w-full min-w-0">
-                      <span className="shrink-0">
-                        {getFileTypeIcon(selectedFile.type)}
-                      </span>
-                      <span className="truncate" title={selectedFile.name}>
-                        {selectedFile.name}
-                      </span>
-                    </div>
-
-                    <div className="flex gap-4">
-                        <span>
-                          <strong>Size: </strong>
-                          {formatFileSize(selectedFile.size)}
-                        </span>
-                        <span>
-                          <strong>Type: </strong>
-                          {getPrettyFileType(selectedFile.type)}
-                        </span>
-                    </div>
+          {selectedFiles.length > 0 && (
+            <div className="mb-4 bg-stone-200 border-2 border-slate-300 p-4 rounded-sm max-w-full flex flex-col gap-3 max-h-48 overflow-y-auto">
+              {selectedFiles.map((selectedFile, idx) => (
+                <div key={idx} className="flex flex-col font-mono text-[10px] text-slate-700 leading-relaxed uppercase overflow-hidden border-b border-slate-300 pb-2 last:border-0 last:pb-0">
+                  <div className="flex items-center gap-1 w-full min-w-0">
+                    <span className="shrink-0">
+                      {getFileTypeIcon(selectedFile.type)}
+                    </span>
+                    <span className="truncate" title={selectedFile.name}>
+                      {selectedFile.name}
+                    </span>
                   </div>
-                ))}
+
+                  <div className="flex gap-4">
+                      <span>
+                        <strong>Size: </strong>
+                        {formatFileSize(selectedFile.size)}
+                      </span>
+                      <span>
+                        <strong>Type: </strong>
+                        {getPrettyFileType(selectedFile.type)}
+                      </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          
+          <div className="space-y-4">
+              <Button onClick={handleIngest} disabled={isIngesting || selectedFiles.length === 0}>
+                  {isIngesting ?
+                      <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+                      :
+                      <FileText className="w-4 h-4 text-emerald-400" />}
+                  {isIngesting ? 'Processando Lotes...' : 'Processar Documento'}
+              </Button>
+            {ingestStatus && (
+              <div className={`p-3 border-2 font-mono text-xs rounded-sm shadow-brutal-sm ${ingestStatus.type === 'success' ? 'bg-emerald-100 border-emerald-900 text-emerald-900' : 'bg-red-100 border-red-900 text-red-900'}`}>
+                  <div className="flex items-start gap-2">
+                    {ingestStatus.type === 'success' ? <CheckCircle className="w-4 h-4 shrink-0 mt-0.5" /> : <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />}
+                    <span className="leading-tight font-bold">{ingestStatus.msg}</span>
+                  </div>
               </div>
             )}
-            
+          </div>
 
-            <div className="space-y-4">
-                <Button onClick={handleIngest} disabled={isIngesting || selectedFiles.length === 0}>
-                    {isIngesting ?
-                        <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
-                        :
-                        <FileText className="w-4 h-4 text-emerald-400" />}
-                    {isIngesting ? 'Processando Lotes...' : 'Processar Documento'}
-                </Button>
-              {ingestStatus && (
-                <div className={`p-3 border-2 font-mono text-xs rounded-sm shadow-brutal-sm ${ingestStatus.type === 'success' ? 'bg-emerald-100 border-emerald-900 text-emerald-900' : 'bg-red-100 border-red-900 text-red-900'}`}>
-                   <div className="flex items-start gap-2">
-                     {ingestStatus.type === 'success' ? <CheckCircle className="w-4 h-4 shrink-0 mt-0.5" /> : <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />}
-                     <span className="leading-tight font-bold">{ingestStatus.msg}</span>
-                   </div>
-                </div>
-              )}
-
-              <div className="bg-stone-200 border-2 border-slate-300 p-4 rounded-sm">
-                <p className="font-mono text-[10px] text-slate-700 leading-relaxed uppercase">
-                  <strong>Aviso do Sistema:</strong> A ingestão pode demorar vários minutos devido às restrições de limite de Quota da API (TPM). Processamento restrito para homologação.
-                </p>
-              </div>
-            </div>
+          <div className="mt-4 md:mt-auto">
+            <Button
+              variant="tertiary"
+              onClick={handleLogout}
+              >
+              <LogOut className="w-4 h-4"/>
+              Sair
+            </Button>
           </div>
         </div>
 
@@ -181,7 +204,7 @@ export const AppPage = () => {
           </div>
 
           {/* Chat Messages */}
-          <div className="flex-1 overflow-y-auto p-5 space-y-6 bg-stone-50">
+          <div className="flex-1 overflow-y-auto p-5 bg-stone-50">
             {messages.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-slate-400 opacity-60">
                 <FileText className="w-16 h-16 mb-4" />
@@ -228,13 +251,14 @@ export const AppPage = () => {
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 placeholder="Faça sua pergunta"
-                disabled={isChatting}
                 onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault()
-                    e.currentTarget.form?.requestSubmit()
-                    }
+                    if (!isChatting)
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault()
+                        e.currentTarget.form?.requestSubmit()
+                      }
                 }}
+                ref={inputRef}
             />
             <Button
                 variant={'secondary'}
@@ -246,7 +270,6 @@ export const AppPage = () => {
                 Executar
             </Button>
           </form>
-
         </div>
       </div>
     </div>
