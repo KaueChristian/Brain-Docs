@@ -109,3 +109,6 @@ data/cache/
 # Caso a pasta data tenha um .gitkeep para manter a estrutura da pasta, vamos não ignorá-lo:
 !data/.gitkeep
 !data/**/.gitkeep
+
+# === Documentação local do projeto (não sobe pro repo) ===
+documentacao_projeto/

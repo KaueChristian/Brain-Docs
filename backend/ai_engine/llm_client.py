@@ -6,7 +6,8 @@ def get_llm(temperature: float = 0.0) -> ChatOllama:
     return ChatOllama(
         base_url=settings.OLLAMA_BASE_URL,
         model=settings.OLLAMA_LLM_MODEL,
-        temperature=temperature
+        temperature=temperature,
+        num_ctx=settings.OLLAMA_NUM_CTX
     )
 
 def get_embeddings() -> OllamaEmbeddings:
