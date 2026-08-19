@@ -7,14 +7,11 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from api.routes import router as api_router
 from api.user_routes import router as user_router
-from db.database import wait_for_db, create_tables
+from db.database import create_tables
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    print("Aguardando conexão com o PostgreSQL...")
-    wait_for_db()
-    print("Conexão com PostgreSQL estabelecida.")
-    print("Criando tabelas no banco de dados...")
+    print("Criando tabelas no banco de dados (SQLite local)...")
     create_tables()
     print("Tabelas criadas no banco de dados...")
 

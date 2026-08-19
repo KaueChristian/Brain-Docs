@@ -2,7 +2,7 @@ import os
 import time
 import json
 
-from backend.parsers.models.base_parser import BaseParser
+from parsers.models.base_parser import BaseParser
 from parsers.models.exceptions import InvalidAgentError
 from data_processing.file_loaders import load_json
 from langchain_community.docstore.document import Document

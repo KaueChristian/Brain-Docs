@@ -21,20 +21,12 @@ class Settings:
 settings = Settings()
 
 class DBSettings(BaseSettings):
-    DB_HOST: str
-    DB_PORT: int
-    DB_USER: str
-    DB_PASSWORD: str
-    DB_NAME: str
+    """Banco local em arquivo (SQLite) — sem servidor externo para desenvolvimento single-dev."""
+    DATABASE_URL: str = "sqlite:///../data/braindocs.db"
 
     @property
     def database_url(self) -> str:
-        return (
-            f"postgresql+psycopg2://"
-            f"{self.DB_USER}:{self.DB_PASSWORD}"
-            f"@{self.DB_HOST}:{self.DB_PORT}"
-            f"/{self.DB_NAME}"
-        )
+        return self.DATABASE_URL
 
 
 DB_settings = DBSettings()

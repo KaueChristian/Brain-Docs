@@ -1,7 +1,7 @@
 import os
 import time
 
-from backend.parsers.models.base_parser import BaseParser
+from parsers.models.base_parser import BaseParser
 from parsers.models.exceptions import InvalidAgentError
 from data_processing.file_loaders import load_txt
 from data_processing.chunker import inject_audit_metadata

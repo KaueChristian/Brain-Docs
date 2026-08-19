@@ -27,6 +27,7 @@ __pycache__/
 # Logs and Databases
 *.log
 *.sqlite3
+*.db
 
 # Distribution / packaging
 build/
@@ -103,6 +104,7 @@ data/structured/
 # bancos de vetores RAG locais (tamanho massivo e re-indexável)
 data/chromadb_store/
 data/parent_store/
+data/cache/
 
 # Caso a pasta data tenha um .gitkeep para manter a estrutura da pasta, vamos não ignorá-lo:
 !data/.gitkeep

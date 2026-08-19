@@ -1,4 +1,5 @@
 import io
+import torch
 from pypdf import PdfReader
 from langchain_community.docstore.document import Document
 
@@ -11,6 +12,11 @@ def get_ocr_predictor():
     global _predictor
     if _predictor is None:
         _predictor = ocr_predictor(det_arch='db_resnet50', reco_arch='crnn_vgg16_bn', pretrained=True)
+        if torch.cuda.is_available():
+            print("      [OCR Pipeline] CUDA disponível! Movendo o motor docTR para a GPU.")
+            _predictor.to(torch.device('cuda'))
+        else:
+            print("      [OCR Pipeline] CUDA não disponível. Rodando o motor docTR na CPU.")
     return _predictor
 
 def extract_text_from_pdf(file_stream) -> list[Document]:

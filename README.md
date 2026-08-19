@@ -63,9 +63,7 @@ Parsers responsáveis por preparar os documentos para vetorização no ChromaDB:
 
 ## 🚀 Como Utilizar o Sistema
 
-Existem duas formas de rodar o sistema: utilizando **Docker Compose** (altamente recomendado por ser mais simples e isolado) ou configurando **manualmente** em sua máquina física.
-
-Em ambos os casos, o pré-requisito é ter o **Ollama** ativo em segundo plano no host com os modelos necessários baixados:
+O projeto roda **nativamente** (sem Docker) — mais simples para desenvolvimento single-dev local. O pré-requisito é ter o **Ollama** ativo em segundo plano no host com os modelos necessários baixados:
 **https://ollama.com/download/windows**
 
 ```bash
@@ -73,42 +71,16 @@ ollama pull llama3.1
 ollama pull nomic-embed-text
 ```
 
----
+> Havia uma opção via Docker Compose; foi arquivada em `docker-archive/` (ver `docker-archive/README.md`) por não valer a pena no estágio atual do projeto — deploy web não é objetivo de curto prazo, e o Ollama já rodava fora do container mesmo.
 
-### 🐳 Opção A: Executando com Docker (Recomendado)
+### Pré-requisitos do sistema
 
-Esta opção instala, orquestra e configura automaticamente o Back-End (FastAPI) e o Front-End (React + Nginx) em um único comando.
+- **Python 3.10+** e **Node.js**.
+- **Poppler** — necessário para o pipeline de OCR (docTR). No Windows, baixe o [poppler para Windows](https://github.com/oschwartz10612/poppler-windows/releases) e adicione a pasta `bin/` ao PATH. *(Antes isso era instalado automaticamente dentro do container Docker — agora precisa ser feito manualmente uma vez.)*
 
-#### Passo 1: Iniciar os containers
-Abra o terminal na raiz do projeto e execute:
-```bash
-docker compose up --build -d
-```
-*(Nota: O build inicial do backend pode demorar alguns minutos para baixar pacotes de Deep Learning e OCR como PyTorch, docTR e OpenCV).*
+### Passo 1: Configurando o Back-End
 
-#### Passo 2: Acessar a aplicação
-- O **Front-End** estará disponível em: [http://localhost](http://localhost) (porta padrão `80`).
-- O **Back-End** (FastAPI) estará disponível em: [http://localhost:8000](http://localhost:8000).
-
-*Observação sobre o Ollama:* O backend dentro do container se comunicará automaticamente com o Ollama instalado no seu host através de `http://host.docker.internal:11434`, usufruindo da aceleração por GPU da sua máquina local.
-
-Para rodar os testes automatizados diretamente dentro do container do backend:
-```bash
-docker compose exec backend pytest -v
-```
-
----
-
-### 💻 Opção B: Executando Manualmente (Sem Docker)
-
-Se preferir rodar as frentes localmente na sua máquina física:
-
-#### Passo 1: Preparação
-1. Certifique-se de ter **Python 3.10+** e **Node.js** instalados.
-
-#### Passo 2: Executando o Back-End
-
-1. Crie um arquivo `.env` dentro do diretório `backend/` com as seguintes configurações:
+1. Crie um arquivo `.env` dentro do diretório `backend/` (opcional — os valores abaixo já são o padrão se omitidos):
    ```env
    # URL do Ollama (Local)
    OLLAMA_BASE_URL=http://localhost:11434
@@ -116,6 +88,9 @@ Se preferir rodar as frentes localmente na sua máquina física:
    # Modelos a serem utilizados
    OLLAMA_LLM_MODEL=llama3.1
    OLLAMA_EMBEDDING_MODEL=nomic-embed-text
+
+   # Banco de dados local (SQLite, sem servidor) — só precisa mudar se quiser outro caminho
+   # DATABASE_URL=sqlite:///../data/braindocs.db
 
    # [Opcional] Configurações do LangChain / LangSmith para monitoramento das chamadas da LLM
    LANGCHAIN_TRACING_V2=true
@@ -129,15 +104,18 @@ Se preferir rodar as frentes localmente na sua máquina física:
    python -m venv venv
    venv\Scripts\activate  # Windows
 
-   # Instalar as dependências
-   pip install -r backend/requirements.txt
+   # Instalar as dependências (leves + pesadas: PyTorch, docTR, OpenCV)
+   pip install -r backend/requirements-light.txt
+   pip install -r backend/requirements-heavy.txt
 
    # Rodar o servidor FastAPI
    cd backend
    uvicorn main:app --host 0.0.0.0 --port 8000 --reload
    ```
 
-### Passo 3: Executando o Front-End
+   O banco SQLite (`data/braindocs.db`) e suas tabelas são criados automaticamente no primeiro start — nenhum setup de banco é necessário.
+
+### Passo 2: Executando o Front-End
 
 Abra uma **segunda** aba do terminal:
 
@@ -151,9 +129,9 @@ O front-end estará disponível em `http://localhost:5173` e se comunicará com 
 
 ---
 
-### ⚙️ Passo 4: Operando o Sistema
+### ⚙️ Passo 3: Operando o Sistema
 
-1. Acesse o painel em [http://localhost](http://localhost) (se estiver usando a versão **Docker**) ou [http://localhost:5173](http://localhost:5173) (se estiver rodando **manualmente**).
+1. Acesse o painel em [http://localhost:5173](http://localhost:5173).
 2. Clique em **"Carregar Arquivo"** — é possível selecionar **múltiplos arquivos** de uma vez (PDFs, TXTs, CSVs ou JSONs).
 3. Clique em **"Processar Documentos"**. A API roteia automaticamente:
    - **PDF / TXT** → OCR Pipeline → vetorizado no ChromaDB.

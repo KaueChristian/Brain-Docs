@@ -3,14 +3,12 @@ uvicorn
 python-multipart
 
 sqlalchemy
-psycopg2-binary
 
 pydantic
 pydantic-settings
 pydantic[email]
 
 python-dotenv
-tenacity
 
 passlib[bcrypt]
 bcrypt==4.0.1
