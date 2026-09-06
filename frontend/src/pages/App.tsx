@@ -49,7 +49,11 @@ export const AppPage = () => {
     }
     
     try {
-      const res = await fetch('http://localhost:8000/api/ingest', { method: 'POST', body: formData });
+      const res = await fetch('http://localhost:8000/api/ingest', {
+        method: 'POST',
+        credentials: 'include',
+        body: formData
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Erro na ingestão');
       setIngestStatus({ type: 'success', msg: data.message });
@@ -80,6 +84,7 @@ export const AppPage = () => {
 
       const res = await fetch('http://localhost:8000/api/chat', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question: userMsg, history: historyPayload })
       });

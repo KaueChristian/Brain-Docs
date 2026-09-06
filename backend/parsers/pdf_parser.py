@@ -27,9 +27,6 @@ class PDFAgent(BaseParser):
             self.file_stream.seek(0)
             docs = load_pdf(self.file_stream)
 
-            if len(docs) > 100:
-                docs = docs[:100]
-
         except Exception as e:
             print(f"Erro ao carregar {self.filename}: {e}")
             return {"status": "error", "message": str(e), "pages_processed": 0}

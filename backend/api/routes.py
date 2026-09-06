@@ -1,15 +1,21 @@
 import time
 import os
-from fastapi import APIRouter, HTTPException, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 
 from api.models import ChatRequest, ChatResponse, ChatMessage, SourceItem
 from parsers.pdf_parser import PDFAgent
 from parsers.txt_parser import TXTAgent
 
-from data_processing.vector_ops import get_parent_document_retriever
-from data_processing.pandas_calc import save_structured_file, get_pandas_audit_agent, run_tabular_query
+from data_processing.vector_ops import (
+    get_parent_document_retriever,
+    retrieve_relevant_documents,
+    invalidate_bm25_cache
+)
+from data_processing.pandas_calc import save_structured_file, get_pandas_audit_agent, run_tabular_query, get_all_dataframes
 from ai_engine.llm_client import get_llm
+from ai_engine.prompts import get_semantic_system_prompt, get_hybrid_system_prompt
 from core.config import settings
+from services.auth import get_current_user_uuid
 
 from langchain_core.tools import Tool
 from langchain_core.prompts import PromptTemplate
@@ -20,7 +26,15 @@ import ast
 from pydantic import BaseModel, Field
 from typing import Literal, List, Optional, Union
 
-router = APIRouter(prefix="/api", tags=["API"])
+# GOV-2: sem esta dependência, /api/ingest e /api/chat ficam publicas — a
+# segunda delas aciona um agente Pandas com allow_dangerous_code=True, ou
+# seja, executa Python gerado a partir da pergunta do usuário. Toda a API
+# de auditoria exige sessão autenticada.
+router = APIRouter(
+    prefix="/api",
+    tags=["API"],
+    dependencies=[Depends(get_current_user_uuid)]
+)
 
 @router.post("/ingest")
 def ingest_document(files: list[UploadFile] = File(...)):
@@ -74,6 +88,7 @@ def ingest_document(files: list[UploadFile] = File(...)):
                 "pages_processed": 0
             })
             
+    invalidate_bm25_cache()
     return {"status": "success", "message": f"{len(files)} arquivos processados.", "results": results}
 
 class RouteDecision(BaseModel):
@@ -114,10 +129,50 @@ Pergunta independente:"""
     try:
         condense_res = llm.invoke(condense_prompt)
         condense_text = condense_res.content if hasattr(condense_res, "content") else str(condense_res)
-        return condense_text.strip()
+        return _sanitize_condensed(condense_text, question)
     except Exception as e:
         print(f"Erro ao condensar pergunta: {e}")
         return question
+
+
+# Preâmbulos que a LLM local costuma colar antes da pergunta reescrita. Se
+# entrarem na query de busca, poluem o embedding e podem quebrar os detectores
+# de página/arquivo.
+_PREAMBULOS_CONDENSACAO = re.compile(
+    r"^\s*(?:pergunta\s+independente|pergunta\s+reformulada|resposta|reformula(?:c|ç)[aã]o)\s*:?\s*",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_condensed(condensed: str, original: str) -> str:
+    """
+    Limpa a reescrita produzida pela LLM antes de usá-la como query de busca.
+
+    A LLM local frequentemente devolve preâmbulo ("Pergunta independente: ..."),
+    aspas envolvendo a frase, ou várias linhas de explicação. Esse texto ia cru
+    para o retriever. Quando a reescrita sai claramente fora do esperado (vazia,
+    ou desproporcionalmente longa, sinal de que a LLM explicou em vez de
+    reformular), é mais seguro buscar pela pergunta original do usuário do que
+    por uma paráfrase inflada.
+    """
+    if not condensed:
+        return original
+
+    texto = condensed.strip()
+    # Se veio em várias linhas, a reformulação costuma ser a primeira não-vazia.
+    linhas = [ln.strip() for ln in texto.splitlines() if ln.strip()]
+    if linhas:
+        texto = linhas[0]
+    texto = _PREAMBULOS_CONDENSACAO.sub("", texto).strip()
+    texto = texto.strip('"').strip("'").strip()
+
+    if not texto:
+        return original
+    # Paráfrase muito maior que a pergunta indica explicação, não reformulação.
+    if len(texto) > max(240, len(original) * 6):
+        print("[Semantic] Reescrita descartada (longa demais); usando a pergunta original.")
+        return original
+    return texto
 
 @router.post("/chat", response_model=ChatResponse)
 def chat(request: ChatRequest):
@@ -169,6 +224,14 @@ Nao retorne nada alem do JSON estruturado.
 
     print(f"[Roteador] Destino selecionado: {destination} | Motivo: {reasoning}")
 
+    # CTX-4: se o roteador (ou o fallback por erro acima) apontar TABULAR
+    # sem nenhuma planilha carregada, a rota antiga encerrava com uma
+    # não-resposta definitiva mesmo que a informação estivesse nos PDFs
+    # indexados. Degradar para SEMANTIC em vez de travar nesse beco sem saída.
+    if destination == "TABULAR" and not get_all_dataframes():
+        print("[Roteador] TABULAR selecionado sem planilhas carregadas — reclassificando para SEMANTIC.")
+        destination = "SEMANTIC"
+
     sources: List[SourceItem] = []
     logs: List[str] = []
     answer = ""
@@ -185,10 +248,9 @@ Nao retorne nada alem do JSON estruturado.
         print(f"[Semantic] Query de busca gerada: '{search_query}'")
 
         try:
-            retriever = get_parent_document_retriever()
-            docs = retriever.invoke(search_query)
+            docs = retrieve_relevant_documents(search_query, filter_query=question)
         except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Falha ao acessar ChromaDB: {e}")
+            raise HTTPException(status_code=500, detail=f"Falha ao recuperar documentos: {e}")
 
         if not docs:
             return ChatResponse(
@@ -225,16 +287,11 @@ Nao retorne nada alem do JSON estruturado.
             meta_header += "]"
             context_parts.append(f"{meta_header}\n{src.content}")
         context_str = "\n\n---\n\n".join(context_parts)
-        
-        system_content = f"""Voce e um assistente de auditoria inteligente da central do sistema 'Brain-Docs'.
-Sua responsabilidade e responder a pergunta do usuario utilizando as informacoes do contexto extraido de arquivos privados fornecido abaixo.
 
-Se a resposta estiver nos documentos, cite-a diretamente.
-Se nao estiver, diga que nao encontrou a informacao.
-Sempre responda em Portugues do Brasil de forma clara e objetiva.
-
-Documentos/Contexto:
-{context_str}"""
+        # PRM-1: prompt fiduciário do auditor (persona NBC TA 200/240, CoT
+        # probatório, saída em 4 seções) — antes desta correção, este bloco
+        # usava um texto genérico de 5 linhas sem nenhuma dessas garantias.
+        system_content = get_semantic_system_prompt(context_str, pergunta=question)
 
         messages = [SystemMessage(content=system_content)]
         for msg in history:
@@ -254,10 +311,9 @@ Documentos/Contexto:
     elif destination == "HYBRID":
         search_query = get_condensed_question(question, history, llm)
         try:
-            retriever = get_parent_document_retriever()
-            docs = retriever.invoke(search_query)
+            docs = retrieve_relevant_documents(search_query, filter_query=question)
         except Exception as e:
-            print(f"[Hybrid] Falha ao acessar ChromaDB, prosseguindo com busca vazia: {e}")
+            print(f"[Hybrid] Falha ao recuperar documentos, prosseguindo com busca vazia: {e}")
             docs = []
 
         for doc in docs:
@@ -293,19 +349,9 @@ Documentos/Contexto:
         pandas_answer = pandas_res["answer"]
         logs = pandas_res["logs"]
 
-        system_content = f"""Voce e o assistente de auditoria analitico do sistema 'Brain-Docs'.
-Sua responsabilidade e comparar, cruzar e validar informacoes vindas de duas fontes:
-1. Documentos textuais (Contexto RAG).
-2. Resultados de calculos estruturados processados via Pandas no DataFrame.
-
-Analise se os dados batem, informe discrepancias e responda a pergunta do usuario de forma clara e objetiva em Portugues do Brasil.
-
-Contexto dos Documentos Textuais:
-{context_str if context_str else "Nenhum documento textual relevante encontrado."}
-
-Resultado do Processamento Pandas (Planilha):
-{pandas_answer}
-"""
+        # PRM-1: mesmo prompt fiduciário do fluxo SEMANTIC, adaptado para
+        # cruzar o contexto documental (regra) com o resultado do Pandas (dado).
+        system_content = get_hybrid_system_prompt(context_str, pandas_answer, pergunta=question)
 
         messages = [SystemMessage(content=system_content)]
         for msg in history:

@@ -1,3 +1,4 @@
+import uuid
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select
 from schemas.user import UserResponse, UserCreate
@@ -125,7 +126,12 @@ def get_me(
     current_user_uuid: str = Depends(get_current_user_uuid), 
     db: Session = Depends(get_db)
 ):
-    stmt = select(User).where(User.uuid == current_user_uuid)
+    try:
+        user_uuid_obj = uuid.UUID(current_user_uuid) if isinstance(current_user_uuid, str) else current_user_uuid
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="UUID inválido.")
+
+    stmt = select(User).where(User.uuid == user_uuid_obj)
     user = db.scalar(stmt)
     
     if not user:

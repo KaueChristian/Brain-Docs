@@ -27,9 +27,6 @@ class TXTAgent(BaseParser):
             self.file_stream.seek(0)
             docs = load_txt(self.file_stream)
 
-            if len(docs) > 200:
-                docs = docs[:200]
-
         except Exception as e:
             print(f"Erro ao carregar {self.filename}: {e}")
             return {

@@ -58,14 +58,23 @@ def get_pandas_audit_agent():
         
     llm = get_llm(temperature=0.0)
     
+    # O agente ZERO_SHOT_REACT_DESCRIPTION exige que o suffix final contenha os
+    # placeholders {input} e {agent_scratchpad} (create_react_agent valida isso e
+    # lança ValueError se faltarem) — sem eles a pergunta do usuário nunca chegaria
+    # ao prompt e o agente não teria onde registrar seus passos intermediários.
+    # Mantemos nossas instruções de execução antes desse scaffold obrigatório.
     suffix = """
 Instruções importantes de execução:
-1. Sempre verifique e entenda as colunas do(s) DataFrame(s) disponível(is) antes de realizar os cálculos. O(s) DataFrame(s) fornecido(s) possui(em) nomes.
-2. Escreva código Python limpo e direto usando pandas. 
-3. Você deve OBRIGATORIAMENTE imprimir o resultado final com a função print() em sua última ação. O resultado impresso será capturado como resposta.
-4. Nunca assuma nomes de colunas que não existam. Verifique os dados primeiro se necessário.
-5. Se a instrução do usuário não puder ser atendida com o DataFrame atual, forneça uma justificativa clara e retorne a resposta final.
-"""
+1. O(s) DataFrame(s) JÁ ESTÃO CARREGADOS EM MEMÓRIA nas variáveis `df` (se houver apenas um) ou `df1`, `df2`, etc. (se houver mais de um), conforme indicado acima. NUNCA use pd.read_csv(...), pd.read_json(...) ou qualquer outra leitura de arquivo para recarregá-los — o arquivo original pode não existir no diretório de execução, e isso te levaria a criar dados fictícios em vez de usar os dados reais já fornecidos. Use diretamente a variável já disponível.
+2. Sempre verifique as colunas do(s) DataFrame(s) disponível(is) (ex.: df.columns) antes de realizar os cálculos.
+3. Escreva código Python limpo e direto usando pandas.
+4. Você deve OBRIGATORIAMENTE imprimir o resultado final com a função print() em sua última ação. O resultado impresso será capturado como resposta.
+5. Nunca assuma nomes de colunas que não existam. Verifique os dados primeiro se necessário.
+6. Se a instrução do usuário não puder ser atendida com o DataFrame atual, forneça uma justificativa clara e retorne a resposta final — nunca invente dados que não estejam no DataFrame já carregado.
+
+Begin!
+Question: {input}
+{agent_scratchpad}"""
 
     agent = create_pandas_dataframe_agent(
         llm,
@@ -74,10 +83,33 @@ Instruções importantes de execução:
         allow_dangerous_code=True,
         max_iterations=5,
         return_intermediate_steps=True,
-        suffix=suffix
+        suffix=suffix,
+        # A versão instalada de langchain_experimental exige include_df_in_prompt=None
+        # sempre que um suffix customizado é fornecido (senão levanta ValueError).
+        # Não perdemos contexto: o prefixo padrão já informa o nome da variável
+        # (`df` ou `df1`/`df2`...), a instrução nº1 do suffix já manda o agente
+        # inspecionar as colunas antes de calcular, e run_tabular_query() já injeta
+        # colunas + amostra de cada planilha no tratamento da pergunta antes deste ponto.
+        include_df_in_prompt=None
     )
     
     return agent
+
+def _agente_nao_convergiu(answer: str) -> bool:
+    """
+    Detecta as strings técnicas que o LangChain devolve quando o agente para sem
+    resposta (limite de iterações/tempo, ou parada antecipada).
+    """
+    if not answer:
+        return True
+    marcadores = (
+        "agent stopped due to",
+        "iteration limit",
+        "time limit",
+    )
+    baixo = answer.strip().lower()
+    return any(m in baixo for m in marcadores)
+
 
 def run_tabular_query(query: str, history = None) -> dict:
     """
@@ -139,14 +171,32 @@ Instrução Tratada:"""
     try:
         result = agent.invoke({"input": treated_query})
         answer = result.get("output", "")
-        
+
         # Extrair logs de execução
         logs = []
         intermediate_steps = result.get("intermediate_steps", [])
         for action, action_out in intermediate_steps:
             tool_input = getattr(action, "tool_input", "")
             logs.append(f"Código executado:\n{tool_input}\nResultado:\n{action_out}")
-            
+
+        # Quando o agente não converge, o LangChain devolve a string técnica
+        # "Agent stopped due to iteration limit or time limit." no campo output.
+        # Sem tratamento, esse texto em inglês chegava ao auditor como se fosse
+        # o parecer. Em auditoria, não convergir é uma abstenção — precisa ser
+        # comunicada como tal, em português, e nunca confundida com resultado.
+        if _agente_nao_convergiu(answer):
+            print("[Pandas] Agente nao convergiu dentro do limite de iteracoes.")
+            return {
+                "answer": (
+                    "Não foi possível concluir o cálculo sobre os dados estruturados "
+                    "dentro do limite de tentativas. Nenhum resultado numérico foi "
+                    "obtido, portanto nada é afirmado sobre os valores. Reformule a "
+                    "pergunta indicando explicitamente a planilha e as colunas a "
+                    "utilizar, ou verifique se os dados necessários foram importados."
+                ),
+                "logs": logs + ["Abstenção: agente Pandas atingiu o limite de iterações sem produzir resultado."]
+            }
+
         return {
             "answer": answer,
             "logs": logs
