@@ -110,5 +110,7 @@ data/cache/
 !data/.gitkeep
 !data/**/.gitkeep
 
-# === Documentação local do projeto (não sobe pro repo) ===
-documentacao_projeto/
+# === Documentação de planejamento (Fases 1-6 + BRAINDOCS.docx) ===
+# Passou a subir pro repo em 05/09/2026: PROJECT_CONTEXT.md referencia estes
+# arquivos diretamente, e um repositório clonado do zero ficaria com links
+# quebrados se eles continuassem fora do controle de versão.
