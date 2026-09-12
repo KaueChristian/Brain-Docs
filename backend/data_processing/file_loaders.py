@@ -1,39 +1,19 @@
-import json
 from langchain_community.docstore.document import Document
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from pypdf import PdfReader
 
-from data_processing.ocr_pipeline import extract_text_from_pdf
 
-def load_pdf(file_like) -> list:
+def ler_texto(file_like) -> str:
     """
-    Delega a leitura do PDF para o pipeline condicional (PyPDF para nativos, docTR para escaneados).
-    """
-    return extract_text_from_pdf(file_like)
+    Texto cru do arquivo TXT.
 
-def load_txt(file_like) -> list:
+    O fatiamento saiu daqui: quem corta e o `construir_documentos_pai_de_texto`,
+    com contagem em tokens e separadores normativos (CHK-1/CHK-2). Este loader
+    cortava em 1.000 caracteres com separadores default, o que impunha ao TXT o
+    mesmo teto de tamanho que a pagina impunha ao PDF.
+    """
     content = file_like.read()
-
     if isinstance(content, bytes):
         content = content.decode("utf-8", errors="ignore")
-
-    if not content.strip():
-        return []
-
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=1000,
-        chunk_overlap=100
-    )
-
-    chunks = splitter.split_text(content)
-
-    return [
-        Document(
-            page_content=chunk,
-            metadata={"chunk": i}
-        )
-        for i, chunk in enumerate(chunks)
-    ]
+    return content or ""
 
 def load_json(file_like):
     content = file_like.read()

@@ -9,17 +9,56 @@ class Settings:
     OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     OLLAMA_LLM_MODEL = os.getenv("OLLAMA_LLM_MODEL", "llama3")
     OLLAMA_EMBEDDING_MODEL = os.getenv("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text")
-    OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "8192"))
+    # A janela precisa comportar o que o proprio PDR entrega: k documentos-pai
+    # de ate PARENT_CHUNK_SIZE tokens. Com pais de ~217 tokens (o tamanho fora
+    # de spec que a Etapa 1 corrigiu), 10 deles cabiam de sobra em 8.192; com
+    # pais de 1.500-2.000, nao cabem. Medido: prompt de 14.487 tokens com
+    # num_ctx=8192 chegou ao modelo com 8.192 (o Ollama corta em silencio) e a
+    # resposta negou um contrato que estava no contexto; com 16.384 o prompt
+    # entrou inteiro e a resposta saiu correta e com as 4 secoes.
+    OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "16384"))
+
+    # Reserva da janela para instrucoes do prompt, historico e a resposta. O
+    # que sobra e o teto do contexto documental (ver `montar_contexto`).
+    CONTEXT_TOKEN_RESERVE = int(os.getenv("CONTEXT_TOKEN_RESERVE", "3000"))
 
     DATA_DIR = os.getenv("DATA_DIR", "../data/raw_pdfs")
     CHROMA_PERSIST_DIR = os.getenv("CHROMA_PERSIST_DIR", "../data/chromadb_store")
     STRUCTURED_DATA_DIR = os.getenv("STRUCTURED_DATA_DIR", "../data/structured")
     PARENT_STORE_DIR = os.getenv("PARENT_STORE_DIR", "../data/parent_store")
+    # ING-9: caixas das palavras, base do destaque visual da citacao.
+    COORD_STORE_DIR = os.getenv("COORD_STORE_DIR", "../data/coords_store")
 
-    PARENT_CHUNK_SIZE = int(os.getenv("PARENT_CHUNK_SIZE", "1800"))
+    # CHK-1: a partir da Etapa 1 estes valores estao em TOKENS, nao em
+    # caracteres -- o splitter usa `count_tokens` como length_function. Os
+    # mesmos numeros lidos como caracteres produziam pais de ~217 tokens.
+    # Pai: 1.500-2.000 tokens (fase-1-infraestrutura-semantica, "Documentos Pai").
+    # O valor e o TETO do splitter, por isso vale 2.000 e nao 1.800: o
+    # empacotamento junta blocos inteiros de pagina, entao um teto mais baixo
+    # deixa sobra grande sempre que o proximo bloco nao cabe. Medido no acervo
+    # real (documento.pdf, 96 paginas): teto 1.800 -> mediana 1.335 e 36% dos
+    # pais na faixa; teto 2.000 -> mediana 1.517 e 55% na faixa, sem nenhum pai
+    # acima do limite superior da especificacao.
+    PARENT_CHUNK_SIZE = int(os.getenv("PARENT_CHUNK_SIZE", "2000"))
     PARENT_CHUNK_OVERLAP = int(os.getenv("PARENT_CHUNK_OVERLAP", "200"))
-    CHILD_CHUNK_SIZE = int(os.getenv("CHILD_CHUNK_SIZE", "400"))
-    CHILD_CHUNK_OVERLAP = int(os.getenv("CHILD_CHUNK_OVERLAP", "80"))
+    # Filho: 100-200 tokens pela mesma especificacao ("focados em fatos
+    # isolados"). Estava em 400, e como a medida era em caracteres o filho real
+    # ficava ainda menor -- os dois lados do PDR estavam fora do spec, nao so o
+    # pai apontado pelo CHK-1.
+    CHILD_CHUNK_SIZE = int(os.getenv("CHILD_CHUNK_SIZE", "180"))
+    CHILD_CHUNK_OVERLAP = int(os.getenv("CHILD_CHUNK_OVERLAP", "36"))
+
+    # CHK-3: piso de conteudo util (sem contar o cabecalho de pagina) para um
+    # trecho merecer virar documento-pai proprio.
+    MIN_PARENT_CHARS = int(os.getenv("MIN_PARENT_CHARS", "120"))
+
+    # REC-1: metrica de similaridade da colecao. O default do Chroma e L2, que
+    # nao e a metrica para a qual embeddings de texto sao treinados.
+    CHROMA_DISTANCE_METRIC = os.getenv("CHROMA_DISTANCE_METRIC", "cosine")
+
+    # CHK-5: o nomic-embed-text exige prefixo declarando a tarefa.
+    EMBED_PREFIX_DOCUMENT = os.getenv("EMBED_PREFIX_DOCUMENT", "search_document: ")
+    EMBED_PREFIX_QUERY = os.getenv("EMBED_PREFIX_QUERY", "search_query: ")
 
 settings = Settings()
 

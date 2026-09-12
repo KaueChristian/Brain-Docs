@@ -1,213 +1,260 @@
+"""
+Testes do pipeline de extracao de paginas.
+
+Reescritos na Etapa 1. A versao anterior mockava `PdfReader` e fixava o
+comportamento antigo -- inclusive um teste que verificava o limiar de 50
+caracteres como criterio de OCR. Esse criterio e exatamente o defeito ING-1:
+media volume de texto, nao legibilidade, e por isso deixava passar como "texto
+nativo suficiente" uma pagina inteira de nomes de glifo. Manter aquele teste
+passando significaria manter o defeito. O limiar de volume continua existindo
+como um dos sinais, e segue coberto abaixo; o que mudou e que ele deixou de ser
+o unico.
+"""
+
 import io
-import pytest
-from unittest.mock import patch, MagicMock
-from data_processing.ocr_pipeline import extract_text_from_pdf
+from unittest.mock import MagicMock, patch
+
+from data_processing.ocr_pipeline import (
+    avaliar_legibilidade,
+    extrair_paginas,
+    sanitizar_texto,
+)
 
 
-# --- Fixtures de paginas simuladas ---
+# --- Fixtures --------------------------------------------------------------
 
-def make_mock_page(text: str):
-    mock_page = MagicMock()
-    mock_page.extract_text.return_value = text
-    return mock_page
-
-
-def make_mock_reader(pages_text: list[str]):
-    """Cria um PdfReader mockado com uma pagina por item de pages_text."""
-    mock_reader = MagicMock()
-    mock_reader.pages = [make_mock_page(t) for t in pages_text]
-    return mock_reader
+def make_pdfplumber_page(text: str, words=None, width=600.0, height=800.0):
+    page = MagicMock()
+    page.extract_text.return_value = text
+    page.width = width
+    page.height = height
+    page.extract_words.return_value = words or []
+    return page
 
 
-def make_mock_doctr_page(words: list[str]):
-    """Cria uma pagina de resultado docTR com as palavras especificadas."""
-    mock_word_objs = [MagicMock(value=w) for w in words]
-    mock_line = MagicMock()
-    mock_line.words = mock_word_objs
-    mock_block = MagicMock()
-    mock_block.lines = [mock_line]
-    mock_page = MagicMock()
-    mock_page.blocks = [mock_block]
-    return mock_page
+def patch_pdfplumber(pages):
+    pdf = MagicMock()
+    pdf.pages = pages
+    ctx = MagicMock()
+    ctx.__enter__ = MagicMock(return_value=pdf)
+    ctx.__exit__ = MagicMock(return_value=False)
+    return patch("data_processing.ocr_pipeline.pdfplumber.open", return_value=ctx)
 
 
-def make_mock_doctr_result(pages_words: list[list[str]]):
-    """Cria um resultado mockado do docTR com uma pagina por lista de palavras."""
-    mock_result = MagicMock()
-    mock_result.pages = [make_mock_doctr_page(words) for words in pages_words]
-    return mock_result
+def make_doctr_word(value, geometry=((0.1, 0.2), (0.3, 0.25))):
+    word = MagicMock()
+    word.value = value
+    word.geometry = geometry
+    return word
 
 
-# --- Testes do caminho nativo (PyPDF) ---
+def make_doctr_result(pages_words):
+    result = MagicMock()
+    pages = []
+    for words in pages_words:
+        line = MagicMock()
+        line.words = [make_doctr_word(w) for w in words]
+        block = MagicMock()
+        block.lines = [line]
+        page = MagicMock()
+        page.blocks = [block]
+        pages.append(page)
+    result.pages = pages
+    return result
 
-def test_ocr_usa_pypdf_quando_texto_e_suficiente():
-    """PDF com texto nativo rico (>50 chars/pagina) -> PyPDF retorna docs, docTR NAO e chamado."""
-    input_text = "A" * 200
-    mock_reader = make_mock_reader([input_text])
 
-    with patch("data_processing.ocr_pipeline.PdfReader", return_value=mock_reader), \
+TEXTO_VALIDO = (
+    "CLÁUSULA PRIMEIRA - DO OBJETO. O presente contrato tem por objeto a "
+    "prestação de serviços de auditoria independente das demonstrações contábeis."
+)
+
+
+# --- ING-1: a decisao de OCR mede legibilidade, nao volume ------------------
+
+def test_legibilidade_aprova_texto_juridico_normal():
+    legivel, motivo = avaliar_legibilidade(TEXTO_VALIDO)
+    print(f"\n  [ENTRADA] texto jurídico de {len(TEXTO_VALIDO)} chars")
+    print(f"  [SAÍDA]   legível={legivel} motivo={motivo}")
+    assert legivel is True
+    assert motivo is None
+
+
+def test_legibilidade_reprova_lixo_tipografico():
+    """O caso real que motivou o ING-1: página de sumário do documento.pdf."""
+    texto = "SUMÁRIO\nMINICURRÍCULO DOS PROFESSORES " + "/period.numerator" * 40
+
+    legivel, motivo = avaliar_legibilidade(texto)
+    print(f"\n  [ENTRADA] {len(texto)} chars — volume suficiente pelo critério antigo (>50)")
+    print(f"  [SAÍDA]   legível={legivel} motivo={motivo}")
+
+    assert legivel is False
+    assert "glifo" in motivo
+
+
+def test_legibilidade_reprova_codificacao_quebrada():
+    texto = "ÿþHÿþLÿþVÿþWÿþRÿþUÿþLÿþFÿþRÿþ ÿþGÿþRÿþFÿþXÿþPÿþHÿþQÿþWÿþRÿþVÿþ ÿþGÿþHÿþ"
+    legivel, motivo = avaliar_legibilidade(texto)
+    print(f"\n  [ENTRADA] mojibake de {len(texto)} chars")
+    print(f"  [SAÍDA]   legível={legivel} motivo={motivo}")
+    assert legivel is False
+    assert "vogais" in motivo
+
+
+def test_legibilidade_reprova_por_volume_insuficiente():
+    """O limiar de volume segue valendo como primeiro sinal."""
+    legivel, motivo = avaliar_legibilidade("X" * 50)
+    print(f"\n  [ENTRADA] 50 chars (borda do limiar de volume)")
+    print(f"  [SAÍDA]   legível={legivel} motivo={motivo}")
+    assert legivel is False
+    assert "insuficiente" in motivo
+
+
+def test_sanitizador_remove_nomes_de_glifo():
+    sujo = "MINICURRÍCULO DOS PROFESSORES " + "/period.numerator" * 5 + " /five.numerator"
+    limpo = sanitizar_texto(sujo)
+    print(f"\n  [ENTRADA] {sujo[:60]!r}...")
+    print(f"  [SAÍDA]   {limpo!r}")
+    assert limpo == "MINICURRÍCULO DOS PROFESSORES"
+
+
+# --- Roteamento nativo x OCR -----------------------------------------------
+
+def test_pagina_legivel_usa_texto_nativo_e_nao_aciona_doctr():
+    pages = [make_pdfplumber_page(TEXTO_VALIDO)]
+
+    with patch_pdfplumber(pages), \
          patch("data_processing.ocr_pipeline.DocumentFile") as mock_docfile, \
          patch("data_processing.ocr_pipeline.get_ocr_predictor") as mock_predictor:
 
-        result = extract_text_from_pdf(io.BytesIO(b"%PDF-1.4 dummy"))
+        resultado = extrair_paginas(io.BytesIO(b"%PDF-1.4"))
 
-        print(f"\n  [ENTRADA]  texto simulado: {len(input_text)} chars/pagina")
-        print(f"  [CAMINHO]  PyPDF (nativo) - docTR chamado? {'Sim' if mock_docfile.from_pdf.called else 'Nao'}")
-        print(f"  [SAIDA]    {len(result)} documento(s) retornado(s)")
-        for i, doc in enumerate(result):
-            print(f"             doc[{i}] -> pagina {doc.metadata['page']} | {len(doc.page_content)} chars")
+        print(f"\n  [ENTRADA] 1 página com texto jurídico legível")
+        print(f"  [CAMINHO] docTR chamado? {'Sim' if mock_docfile.from_pdf.called else 'Não'}")
+        print(f"  [SAÍDA]   {len(resultado)} página(s), origem={resultado[0].origem}")
 
         mock_docfile.from_pdf.assert_not_called()
         mock_predictor.assert_not_called()
-        assert len(result) == 1
-        assert input_text in result[0].page_content
-        assert result[0].metadata["page"] == 1
-        assert result[0].metadata["pagina"] == 1
+        assert len(resultado) == 1
+        assert resultado[0].origem == "nativo"
+        assert resultado[0].numero == 1
 
 
-def test_ocr_pypdf_filtra_paginas_vazias():
-    """Garante que paginas sem conteudo (nativo e OCR) sao removidas do resultado."""
-    mock_reader = make_mock_reader(["B" * 200, "   "])
+def test_pagina_com_lixo_tipografico_e_roteada_para_ocr():
+    """
+    Regressao do ING-1: pagina com MUITO texto, porem ilegivel, tem de ir para
+    o OCR. Pelo criterio antigo (volume) ela passaria direto.
+    """
+    texto_sujo = "SUMÁRIO\nMINICURRÍCULO " + "/period.numerator" * 60
+    pages = [make_pdfplumber_page(texto_sujo)]
 
-    with patch("data_processing.ocr_pipeline.PdfReader", return_value=mock_reader), \
+    with patch_pdfplumber(pages), \
          patch("data_processing.ocr_pipeline.DocumentFile") as mock_docfile, \
-         patch("data_processing.ocr_pipeline.get_ocr_predictor") as mock_get_predictor:
+         patch("data_processing.ocr_pipeline.get_ocr_predictor") as mock_get:
 
-        mock_docfile.from_pdf.return_value = [MagicMock(), MagicMock()]
-        mock_predictor_fn = MagicMock(return_value=make_mock_doctr_result([[]]))
-        mock_get_predictor.return_value = mock_predictor_fn
+        mock_docfile.from_pdf.return_value = [MagicMock()]
+        mock_get.return_value = MagicMock(return_value=make_doctr_result([["SUMÁRIO", "56"]]))
 
-        result = extract_text_from_pdf(io.BytesIO(b"%PDF-1.4 dummy"))
+        resultado = extrair_paginas(io.BytesIO(b"%PDF-1.4"))
 
-        print(f"\n  [ENTRADA]  2 paginas: pagina 1 com {len('B'*200)} chars, pagina 2 so com espacos")
-        print(f"  [CAMINHO]  PyPDF (nativo) + docTR (fallback da pagina 2, sem palavras reconhecidas)")
-        print(f"  [SAIDA]    {len(result)} documento(s) retornado(s) (pagina vazia filtrada)")
-        for i, doc in enumerate(result):
-            print(f"             doc[{i}] -> pagina {doc.metadata['page']} | {len(doc.page_content)} chars")
-
-        assert len(result) == 1
-        assert "B" * 200 in result[0].page_content
-        assert result[0].metadata["page"] == 1
-
-
-# --- Testes do caminho OCR (docTR) ---
-
-def test_ocr_aciona_doctr_quando_pdf_e_escaneado():
-    """PDF sem texto nativo (escaneado) -> docTR e acionado apenas para essa pagina."""
-    mock_reader = make_mock_reader([""])
-
-    mock_doctr_result = make_mock_doctr_result([["CONTRATO", "001/2024"]])
-    mock_predictor_fn = MagicMock(return_value=mock_doctr_result)
-    mock_page_image = MagicMock()
-
-    with patch("data_processing.ocr_pipeline.PdfReader", return_value=mock_reader), \
-         patch("data_processing.ocr_pipeline.DocumentFile") as mock_docfile, \
-         patch("data_processing.ocr_pipeline.get_ocr_predictor", return_value=mock_predictor_fn):
-
-        mock_docfile.from_pdf.return_value = [mock_page_image]
-        result = extract_text_from_pdf(io.BytesIO(b"%PDF-1.4 dummy"))
-
-        print(f"\n  [ENTRADA]  PDF escaneado (0 chars de texto nativo, 1 pagina)")
-        print(f"  [CAMINHO]  docTR (OCR) - chamado? {'Sim' if mock_docfile.from_pdf.called else 'Nao'}")
-        print(f"  [SAIDA]    {len(result)} documento(s) retornado(s)")
-        for i, doc in enumerate(result):
-            print(f"             doc[{i}] -> pagina {doc.metadata['page']} | conteudo: '{doc.page_content.strip()}'")
+        print(f"\n  [ENTRADA] 1 página com {len(texto_sujo)} chars de lixo tipográfico")
+        print(f"  [CAMINHO] docTR chamado? {'Sim' if mock_docfile.from_pdf.called else 'Não'} (esperado: Sim)")
+        print(f"  [SAÍDA]   origem={resultado[0].origem} texto={resultado[0].texto!r}")
 
         mock_docfile.from_pdf.assert_called_once()
-        mock_predictor_fn.assert_called_once_with([mock_page_image])
-        assert len(result) == 1
-        assert "CONTRATO" in result[0].page_content
-        assert result[0].metadata["page"] == 1
+        assert resultado[0].origem == "ocr"
+        assert "/period" not in resultado[0].texto
 
 
-def test_ocr_processa_apenas_paginas_escaneadas_em_pdf_hibrido():
-    """PDF hibrido (pagina 1 nativa, pagina 2 escaneada) -> docTR e chamado somente com a imagem da pagina 2."""
-    mock_reader = make_mock_reader(["C" * 200, ""])
+def test_pdf_hibrido_envia_ao_doctr_somente_a_pagina_ilegivel():
+    pages = [make_pdfplumber_page(TEXTO_VALIDO), make_pdfplumber_page("")]
+    img1, img2 = MagicMock(), MagicMock()
 
-    mock_doctr_result = make_mock_doctr_result([["ESCANEADO"]])
-    mock_predictor_fn = MagicMock(return_value=mock_doctr_result)
-    mock_page_image_1 = MagicMock()
-    mock_page_image_2 = MagicMock()
-
-    with patch("data_processing.ocr_pipeline.PdfReader", return_value=mock_reader), \
+    with patch_pdfplumber(pages), \
          patch("data_processing.ocr_pipeline.DocumentFile") as mock_docfile, \
-         patch("data_processing.ocr_pipeline.get_ocr_predictor", return_value=mock_predictor_fn):
+         patch("data_processing.ocr_pipeline.get_ocr_predictor") as mock_get:
 
-        mock_docfile.from_pdf.return_value = [mock_page_image_1, mock_page_image_2]
-        result = extract_text_from_pdf(io.BytesIO(b"%PDF-1.4 dummy"))
+        mock_docfile.from_pdf.return_value = [img1, img2]
+        predictor = MagicMock(return_value=make_doctr_result([["ESCANEADO"]]))
+        mock_get.return_value = predictor
 
-        print(f"\n  [ENTRADA]  PDF hibrido: pagina 1 nativa (200 chars), pagina 2 escaneada (0 chars)")
-        print(f"  [CAMINHO]  PyPDF (pagina 1) + docTR (pagina 2 apenas)")
-        print(f"  [SAIDA]    {len(result)} documento(s) retornado(s)")
-        for i, doc in enumerate(result):
-            print(f"             doc[{i}] -> pagina {doc.metadata['page']} | preview: '{doc.page_content.strip()[:30]}'")
+        resultado = extrair_paginas(io.BytesIO(b"%PDF-1.4"))
 
-        # docTR deve receber APENAS a imagem da pagina escaneada (indice 1), nao a pagina nativa.
-        mock_predictor_fn.assert_called_once_with([mock_page_image_2])
-        assert len(result) == 2
-        assert result[0].metadata["page"] == 1
-        assert "C" * 200 in result[0].page_content
-        assert result[1].metadata["page"] == 2
-        assert "ESCANEADO" in result[1].page_content
+        print(f"\n  [ENTRADA] página 1 nativa legível, página 2 vazia")
+        print(f"  [CAMINHO] docTR recebeu apenas a imagem da página 2")
+        for p in resultado:
+            print(f"  [SAÍDA]   página {p.numero} origem={p.origem}")
+
+        predictor.assert_called_once_with([img2])
+        assert len(resultado) == 2
+        assert resultado[0].origem == "nativo"
+        assert resultado[1].origem == "ocr"
+        assert "ESCANEADO" in resultado[1].texto
 
 
-def test_ocr_doctr_ignora_paginas_sem_texto_reconhecido():
-    """Se o docTR nao reconhecer nenhuma palavra em uma pagina (e o PyPDF tambem nao), ela nao deve aparecer no resultado."""
-    mock_reader = make_mock_reader([""])
-    mock_doctr_result = make_mock_doctr_result([[]])
-    mock_predictor_fn = MagicMock(return_value=mock_doctr_result)
-    mock_page_image = MagicMock()
+def test_pagina_sem_texto_em_nenhum_dos_dois_caminhos_e_descartada():
+    pages = [make_pdfplumber_page("   ")]
 
-    with patch("data_processing.ocr_pipeline.PdfReader", return_value=mock_reader), \
+    with patch_pdfplumber(pages), \
          patch("data_processing.ocr_pipeline.DocumentFile") as mock_docfile, \
-         patch("data_processing.ocr_pipeline.get_ocr_predictor", return_value=mock_predictor_fn):
+         patch("data_processing.ocr_pipeline.get_ocr_predictor") as mock_get:
 
-        mock_docfile.from_pdf.return_value = [mock_page_image]
-        result = extract_text_from_pdf(io.BytesIO(b"%PDF-1.4 dummy"))
+        mock_docfile.from_pdf.return_value = [MagicMock()]
+        mock_get.return_value = MagicMock(return_value=make_doctr_result([[]]))
 
-        print(f"\n  [ENTRADA]  PDF escaneado com 1 pagina - 0 palavras detectadas pelo OCR")
-        print(f"  [CAMINHO]  docTR (OCR)")
-        print(f"  [SAIDA]    {len(result)} documento(s) - pagina sem texto foi descartada corretamente")
+        resultado = extrair_paginas(io.BytesIO(b"%PDF-1.4"))
 
-        assert len(result) == 0
+        print(f"\n  [ENTRADA] 1 página em branco (nativo e OCR vazios)")
+        print(f"  [SAÍDA]   {len(resultado)} página(s) — descartada corretamente")
+
+        assert resultado == []
 
 
-def test_ocr_threshold_exato_de_50_chars_por_pagina():
-    """Valida que o threshold de 50 chars/pagina e aplicado por pagina.
+# --- ING-9: coordenadas ----------------------------------------------------
 
-    - 51+ chars/pagina -> caminho nativo (PyPDF), docTR NAO e chamado.
-    - 50 chars/pagina  -> ainda cai no OCR (nao satisfaz > 50).
-    - 49 chars/pagina  -> cai no OCR.
-    """
-    print()
+def test_coordenadas_nativas_sao_normalizadas_em_0_1():
+    palavras = [
+        {"text": "CLÁUSULA", "x0": 60.0, "x1": 180.0, "top": 80.0, "bottom": 100.0},
+        {"text": "PRIMEIRA", "x0": 190.0, "x1": 300.0, "top": 80.0, "bottom": 100.0},
+    ]
+    pages = [make_pdfplumber_page(TEXTO_VALIDO, words=palavras, width=600.0, height=800.0)]
 
-    # 51 caracteres -> PyPDF
-    mock_reader_51 = make_mock_reader(["X" * 51])
-    with patch("data_processing.ocr_pipeline.PdfReader", return_value=mock_reader_51), \
-         patch("data_processing.ocr_pipeline.DocumentFile") as mock_df, \
+    with patch_pdfplumber(pages), \
+         patch("data_processing.ocr_pipeline.DocumentFile"), \
          patch("data_processing.ocr_pipeline.get_ocr_predictor"):
-        extract_text_from_pdf(io.BytesIO(b"%PDF-1.4 dummy"))
-        print(f"  [51 chars]  docTR chamado? {'Sim' if mock_df.from_pdf.called else 'Nao'} -> esperado: Nao")
-        mock_df.from_pdf.assert_not_called()
 
-    # 50 caracteres -> OCR (borda do threshold)
-    mock_reader_50 = make_mock_reader(["X" * 50])
-    mock_predictor_fn_50 = MagicMock(return_value=make_mock_doctr_result([[]]))
-    with patch("data_processing.ocr_pipeline.PdfReader", return_value=mock_reader_50), \
-         patch("data_processing.ocr_pipeline.DocumentFile") as mock_df, \
-         patch("data_processing.ocr_pipeline.get_ocr_predictor", return_value=mock_predictor_fn_50):
-        mock_df.from_pdf.return_value = [MagicMock()]
-        extract_text_from_pdf(io.BytesIO(b"%PDF-1.4 dummy"))
-        print(f"  [50 chars]  docTR chamado? {'Sim' if mock_df.from_pdf.called else 'Nao'} -> esperado: Sim (borda do threshold)")
-        mock_df.from_pdf.assert_called_once()
+        resultado = extrair_paginas(io.BytesIO(b"%PDF-1.4"))
+        p = resultado[0]
 
-    # 49 caracteres -> OCR
-    mock_reader_49 = make_mock_reader(["X" * 49])
-    mock_predictor_fn_49 = MagicMock(return_value=make_mock_doctr_result([[]]))
-    with patch("data_processing.ocr_pipeline.PdfReader", return_value=mock_reader_49), \
-         patch("data_processing.ocr_pipeline.DocumentFile") as mock_df, \
-         patch("data_processing.ocr_pipeline.get_ocr_predictor", return_value=mock_predictor_fn_49):
-        mock_df.from_pdf.return_value = [MagicMock()]
-        extract_text_from_pdf(io.BytesIO(b"%PDF-1.4 dummy"))
-        print(f"  [49 chars]  docTR chamado? {'Sim' if mock_df.from_pdf.called else 'Nao'} -> esperado: Sim")
-        mock_df.from_pdf.assert_called_once()
+        print(f"\n  [ENTRADA] página 600x800 pt, palavra 'CLÁUSULA' em x=60..180 y=80..100")
+        print(f"  [SAÍDA]   {len(p.palavras)} palavra(s) posicionada(s)")
+        for w in p.palavras:
+            print(f"            {w.texto!r} -> x {w.x0:.3f}..{w.x1:.3f} | y {w.y0:.3f}..{w.y1:.3f}")
+
+        assert len(p.palavras) == 2
+        primeira = p.palavras[0]
+        assert primeira.texto == "CLÁUSULA"
+        assert primeira.x0 == 0.1      # 60/600
+        assert primeira.x1 == 0.3      # 180/600
+        assert primeira.y0 == 0.1      # 80/800
+        assert primeira.y1 == 0.125    # 100/800
+        assert all(0.0 <= v <= 1.0 for w in p.palavras for v in (w.x0, w.y0, w.x1, w.y1))
+
+
+def test_coordenadas_de_ocr_vem_do_geometry_do_doctr():
+    pages = [make_pdfplumber_page("")]
+
+    with patch_pdfplumber(pages), \
+         patch("data_processing.ocr_pipeline.DocumentFile") as mock_docfile, \
+         patch("data_processing.ocr_pipeline.get_ocr_predictor") as mock_get:
+
+        mock_docfile.from_pdf.return_value = [MagicMock()]
+        mock_get.return_value = MagicMock(return_value=make_doctr_result([["CONTRATO"]]))
+
+        resultado = extrair_paginas(io.BytesIO(b"%PDF-1.4"))
+        palavra = resultado[0].palavras[0]
+
+        print(f"\n  [ENTRADA] página escaneada, docTR devolve 'CONTRATO' em ((0.1,0.2),(0.3,0.25))")
+        print(f"  [SAÍDA]   {palavra.texto!r} -> x {palavra.x0}..{palavra.x1} | y {palavra.y0}..{palavra.y1}")
+
+        assert palavra.texto == "CONTRATO"
+        assert (palavra.x0, palavra.y0, palavra.x1, palavra.y1) == (0.1, 0.2, 0.3, 0.25)

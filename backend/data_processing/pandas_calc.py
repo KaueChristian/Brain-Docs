@@ -124,8 +124,7 @@ def run_tabular_query(query: str, history = None) -> dict:
         }
     
     llm = get_llm(temperature=0.0)
-    
-    # Obter informações das colunas das planilhas para ajudar no tratamento
+
     dfs = get_all_dataframes()
     dfs_info = []
     for df in dfs:
@@ -135,7 +134,6 @@ def run_tabular_query(query: str, history = None) -> dict:
         dfs_info.append(f"Planilha: {name}\nColunas: {columns}\nAmostra: {head_sample}")
     dfs_context = "\n\n".join(dfs_info)
 
-    # Se houver histórico, formatar para contextualizar a pergunta do usuário
     history_context = ""
     if history:
         history_context = "\n".join([

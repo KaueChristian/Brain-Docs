@@ -27,7 +27,6 @@ def mock_pandas_calc():
         yield mock
 
 def test_chat_tabular_route(mock_llm, mock_pandas_calc):
-    # Mock LLM decision: TABULAR
     mock_decision = MagicMock()
     mock_decision.destination = "TABULAR"
     mock_decision.reasoning = "Test tabular query"
@@ -35,8 +34,7 @@ def test_chat_tabular_route(mock_llm, mock_pandas_calc):
     mock_structured_llm = MagicMock()
     mock_structured_llm.invoke.return_value = mock_decision
     mock_llm.with_structured_output.return_value = mock_structured_llm
-    
-    # Mock Pandas calc
+
     mock_pandas_calc.return_value = {
         "answer": "A média dos salários é R$ 5.000,00",
         "logs": ["df['salario'].mean()", "Result: 5000"]
@@ -56,7 +54,6 @@ def test_chat_tabular_route(mock_llm, mock_pandas_calc):
     assert "df['salario'].mean()" in data["logs"][0]
 
 def test_chat_semantic_route(mock_llm, mock_retriever):
-    # Mock LLM decision: SEMANTIC
     mock_decision = MagicMock()
     mock_decision.destination = "SEMANTIC"
     mock_decision.reasoning = "Test semantic query"
@@ -64,8 +61,7 @@ def test_chat_semantic_route(mock_llm, mock_retriever):
     mock_structured_llm = MagicMock()
     mock_structured_llm.invoke.return_value = mock_decision
     mock_llm.with_structured_output.return_value = mock_structured_llm
-    
-    # Mock de retriever docs
+
     mock_doc = MagicMock()
     mock_doc.page_content = "O contrato 001/2024 foi assinado em Janeiro."
     mock_doc.metadata = {
@@ -73,8 +69,7 @@ def test_chat_semantic_route(mock_llm, mock_retriever):
         "pagina": 5
     }
     mock_retriever.invoke.return_value = [mock_doc]
-    
-    # Mock LLM response synthesis
+
     mock_synth_res = MagicMock()
     mock_synth_res.content = "O contrato 001/2024 foi assinado em Janeiro de 2024."
     mock_llm.invoke.return_value = mock_synth_res
@@ -98,7 +93,6 @@ def test_chat_semantic_route(mock_llm, mock_retriever):
     assert data["logs"] == []
 
 def test_chat_hybrid_route(mock_llm, mock_retriever, mock_pandas_calc):
-    # Mock LLM decision: HYBRID
     mock_decision = MagicMock()
     mock_decision.destination = "HYBRID"
     mock_decision.reasoning = "Test hybrid query"
@@ -106,8 +100,7 @@ def test_chat_hybrid_route(mock_llm, mock_retriever, mock_pandas_calc):
     mock_structured_llm = MagicMock()
     mock_structured_llm.invoke.return_value = mock_decision
     mock_llm.with_structured_output.return_value = mock_structured_llm
-    
-    # Mock de retriever docs
+
     mock_doc = MagicMock()
     mock_doc.page_content = "Valor total limite do contrato: R$ 100.000,00."
     mock_doc.metadata = {
@@ -115,14 +108,12 @@ def test_chat_hybrid_route(mock_llm, mock_retriever, mock_pandas_calc):
         "pagina": "3"
     }
     mock_retriever.invoke.return_value = [mock_doc]
-    
-    # Mock de pandas
+
     mock_pandas_calc.return_value = {
         "answer": "A soma das notas fiscais na planilha é R$ 95.000,00.",
         "logs": ["df['valor'].sum()"]
     }
-    
-    # mock LLM hybrid
+
     mock_synth_res = MagicMock()
     mock_synth_res.content = "Sim, o valor limite do contrato é de R$ 100.000,00 e a soma das notas fiscais na planilha é de R$ 95.000,00, estando abaixo do limite."
     mock_llm.invoke.return_value = mock_synth_res

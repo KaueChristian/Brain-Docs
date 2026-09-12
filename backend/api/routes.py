@@ -11,6 +11,7 @@ from data_processing.vector_ops import (
     retrieve_relevant_documents,
     invalidate_bm25_cache
 )
+from data_processing.token_utils import count_tokens
 from data_processing.pandas_calc import save_structured_file, get_pandas_audit_agent, run_tabular_query, get_all_dataframes
 from ai_engine.llm_client import get_llm
 from ai_engine.prompts import get_semantic_system_prompt, get_hybrid_system_prompt
@@ -35,6 +36,67 @@ router = APIRouter(
     tags=["API"],
     dependencies=[Depends(get_current_user_uuid)]
 )
+
+
+def montar_contexto(docs, sources):
+    """
+    Monta o bloco de contexto entregue ao LLM e devolve `(texto, fontes_usadas)`.
+
+    Duas responsabilidades, ambas consequencia direta do CHK-1.
+
+    1. O cabecalho declara o INTERVALO de paginas do trecho, nao uma pagina so.
+       Desde que os documentos-pai passaram a atravessar paginas, anunciar
+       "Página: 1" num trecho que vai da 1 a 25 induzia o modelo a citar a
+       primeira pagina do bloco como fonte de qualquer fato ali dentro. A pagina
+       exata continua disponivel: os marcadores
+       `--- [Documento: X | Página: N] ---` ficam embutidos no proprio texto,
+       imediatamente antes do conteudo de cada pagina.
+
+    2. O contexto e cortado no orcamento de tokens da janela, do trecho MENOS
+       relevante para o mais relevante, e as fontes devolvidas sao apenas as que
+       de fato entraram. Se estourar, o Ollama trunca sozinho e em silencio, e
+       o que ele corta e o inicio do prompt -- justamente onde o contexto fica.
+       Medido em execucao real: 10 documentos-pai somaram 14.487 tokens contra
+       uma janela de 8.192, o contrato pedido foi cortado, e o modelo respondeu
+       que o documento nao existia enquanto a API devolvia esse mesmo documento
+       na lista de fontes. Citar fonte que o modelo nao leu e pior do que
+       entregar menos fontes: e uma citacao que a resposta nao sustenta.
+
+    O corte total continua sendo assunto da Etapa 3 (CTX-1/CTX-2, orcamento de
+    tokens e limite de historico). Aqui a garantia e mais estreita: o que for
+    citado foi lido, e o descarte aparece no log em vez de acontecer escondido.
+    """
+    orcamento = settings.OLLAMA_NUM_CTX - settings.CONTEXT_TOKEN_RESERVE
+
+    partes, usadas, total = [], [], 0
+    for doc, src in zip(docs, sources):
+        inicio = doc.metadata.get("pagina_inicial")
+        fim = doc.metadata.get("pagina_final")
+
+        cabecalho = f"[Arquivo: {src.filename}"
+        if inicio is not None and fim is not None and int(fim) > int(inicio):
+            cabecalho += f", Páginas: {inicio}-{fim}"
+        elif src.page is not None:
+            cabecalho += f", Página: {src.page}"
+        cabecalho += "]"
+
+        bloco = f"{cabecalho}\n{src.content}"
+        custo = count_tokens(bloco) + 4  # separador entre blocos
+        if partes and total + custo > orcamento:
+            break
+        partes.append(bloco)
+        usadas.append(src)
+        total += custo
+
+    descartados = len(sources) - len(usadas)
+    if descartados:
+        print(
+            f"[routes] Contexto limitado ao orçamento da janela "
+            f"({total}/{orcamento} tokens): {descartados} de {len(sources)} "
+            f"trecho(s) menos relevante(s) não foram enviados ao modelo."
+        )
+
+    return "\n\n---\n\n".join(partes), usadas
 
 @router.post("/ingest")
 def ingest_document(files: list[UploadFile] = File(...)):
@@ -180,7 +242,6 @@ def chat(request: ChatRequest):
     question = request.question
     history = request.history or []
 
-    # 1. Roteamento de Intencoes usando a LLM
     chat_history_str = "\n".join([f"{msg.role}: {msg.content}" for msg in history])
     
     routing_prompt = f"""Voce e o roteador de intencoes inteligente do sistema de auditoria 'Brain-Docs'.
@@ -236,7 +297,6 @@ Nao retorne nada alem do JSON estruturado.
     logs: List[str] = []
     answer = ""
 
-    # 2. Execucao dos Fluxos
     if destination == "TABULAR":
         pandas_res = run_tabular_query(question, history)
         answer = pandas_res["answer"]
@@ -279,14 +339,7 @@ Nao retorne nada alem do JSON estruturado.
 
             sources.append(SourceItem(content=content, filename=filename, page=page))
 
-        context_parts = []
-        for src in sources:
-            meta_header = f"[Arquivo: {src.filename}"
-            if src.page is not None:
-                meta_header += f", Página: {src.page}"
-            meta_header += "]"
-            context_parts.append(f"{meta_header}\n{src.content}")
-        context_str = "\n\n---\n\n".join(context_parts)
+        context_str, sources = montar_contexto(docs, sources)
 
         # PRM-1: prompt fiduciário do auditor (persona NBC TA 200/240, CoT
         # probatório, saída em 4 seções) — antes desta correção, este bloco
@@ -336,14 +389,7 @@ Nao retorne nada alem do JSON estruturado.
 
             sources.append(SourceItem(content=content, filename=filename, page=page))
 
-        context_parts = []
-        for src in sources:
-            meta_header = f"[Arquivo: {src.filename}"
-            if src.page is not None:
-                meta_header += f", Página: {src.page}"
-            meta_header += "]"
-            context_parts.append(f"{meta_header}\n{src.content}")
-        context_str = "\n\n---\n\n".join(context_parts)
+        context_str, sources = montar_contexto(docs, sources)
 
         pandas_res = run_tabular_query(question, history)
         pandas_answer = pandas_res["answer"]

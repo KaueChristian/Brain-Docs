@@ -2,10 +2,8 @@ import os
 import sys
 from dotenv import load_dotenv
 
-# Carregar variáveis do .env do backend
 load_dotenv()
 
-# Ajustar PYTHONPATH para achar o ai_engine
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from ai_engine.llm_client import get_llm

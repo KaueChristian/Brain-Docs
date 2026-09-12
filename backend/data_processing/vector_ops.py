@@ -11,7 +11,8 @@ from langchain_core.documents import Document
 from langchain_chroma import Chroma
 
 from core.config import settings
-from data_processing.chunker import get_parent_splitter, get_child_splitter
+from data_processing.chunker import get_child_splitter
+from data_processing.coord_store import remover_coordenadas
 from ai_engine.llm_client import get_embeddings
 
 os.makedirs(settings.CHROMA_PERSIST_DIR, exist_ok=True)
@@ -56,18 +57,39 @@ class PersistentDocStore(BaseStore[str, Document]):
 _store = PersistentDocStore(settings.PARENT_STORE_DIR)
 
 def get_vector_store() -> Chroma:
-    """Inicializa e retorna o VectorStore ChromaDB persistente usando Ollama Embeddings."""
+    """
+    VectorStore ChromaDB persistente.
+
+    REC-1: `hnsw:space` precisa ser declarado explicitamente. Sem ele o Chroma
+    usa L2 (distancia euclidiana), que leva em conta a MAGNITUDE do vetor -- e
+    magnitude, em embedding de texto, acompanha o comprimento do trecho. Na
+    pratica o indice premiava chunks de tamanho parecido com o da pergunta em
+    vez dos de significado mais proximo. O nomic-embed-text, como os demais
+    modelos de embedding de texto, e treinado com objetivo de similaridade de
+    cosseno; a metrica do indice tem de ser a mesma da qual o modelo partiu.
+
+    A mudanca so vale para colecao criada do zero: o `hnsw:space` e gravado na
+    criacao e o Chroma ignora o parametro numa colecao que ja existe. Por isso
+    a Etapa 1 exige reindexacao, e nao so troca de configuracao.
+    """
     return Chroma(
         collection_name="audit_documents",
         embedding_function=get_embeddings(),
-        persist_directory=settings.CHROMA_PERSIST_DIR
+        persist_directory=settings.CHROMA_PERSIST_DIR,
+        collection_metadata={"hnsw:space": settings.CHROMA_DISTANCE_METRIC},
     )
 
 def get_parent_document_retriever() -> ParentDocumentRetriever:
     """
     Configura e retorna o ParentDocumentRetriever.
-    A indexação fatia primeiramente usando o parent_splitter (documentos maiores)
-    e depois o child_splitter. O Chroma guarda os embeddings dos filhos.
+
+    `parent_splitter=None` de proposito: os documentos-pai passaram a ser
+    montados em `chunker.construir_documentos_pai`, que concatena as paginas do
+    arquivo antes de fatiar. Enquanto o parent_splitter vivia aqui, ele fatiava
+    um Document (= uma pagina) por vez, e nenhum pai conseguia ultrapassar o
+    tamanho de uma pagina -- a causa real do CHK-1. Cada documento que chega ao
+    `add_documents` ja e um pai; ao retriever cabe fatiar os filhos (Chroma
+    guarda os embeddings deles) e manter o docstore.
     """
     vectorstore = get_vector_store()
     
@@ -75,7 +97,7 @@ def get_parent_document_retriever() -> ParentDocumentRetriever:
         vectorstore=vectorstore,
         docstore=_store,
         child_splitter=get_child_splitter(),
-        parent_splitter=get_parent_splitter(),
+        parent_splitter=None,
         search_kwargs={
             "k": 10
         }
@@ -111,6 +133,11 @@ def delete_file_from_retriever(retriever, filename: str):
 
             # Invalida o cache BM25 para refletir a remoção
             invalidate_bm25_cache()
+
+        # ING-9: as coordenadas seguem os vetores. Deixar as caixas da versao
+        # anterior no disco faria o destaque visual apontar para o lugar errado
+        # depois de reindexar uma versao diferente do mesmo arquivo.
+        remover_coordenadas(filename)
     except Exception as e:
         print(f"[vector_ops] Erro ao tentar remover registros do arquivo '{filename}': {e}")
 
@@ -252,6 +279,33 @@ def detect_filename_mention(query: str) -> Optional[str]:
     return None
 
 
+def _paginas_do_documento(meta: dict) -> set:
+    """
+    Paginas cobertas por um documento-pai.
+
+    A partir da Etapa 1 um pai atravessa varias paginas (as paginas do arquivo
+    sao concatenadas antes do fatiamento, CHK-1), entao comparar apenas
+    `meta["pagina"]` passou a ser insuficiente: um pai que vai da pagina 1 a 25
+    responderia so pela pagina 1, e a busca deterministica por "o que diz a
+    pagina 20?" nao acharia nada. `paginas` traz a lista completa; os campos
+    antigos ficam como fallback para vetores gravados antes desta mudanca.
+    """
+    brutas = meta.get("paginas")
+    if brutas:
+        numeros = set()
+        for parte in str(brutas).split(","):
+            parte = parte.strip()
+            if parte.isdigit():
+                numeros.add(int(parte))
+        if numeros:
+            return numeros
+
+    try:
+        return {int(meta.get("pagina", meta.get("page")))}
+    except (ValueError, TypeError):
+        return set()
+
+
 def get_documents_by_page(page: int, filename: Optional[str] = None) -> List[Document]:
     """
     Localiza documentos pais correspondentes a uma página específica e opcionalmente
@@ -267,18 +321,11 @@ def get_documents_by_page(page: int, filename: Optional[str] = None) -> List[Doc
             continue
 
         meta = d.metadata or {}
-        p_val = meta.get("pagina", meta.get("page"))
-        try:
-            p_int = int(p_val)
-        except (ValueError, TypeError):
-            p_int = None
-
         doc_file = meta.get("nome_arquivo", "")
         if norm_filter_file and norm_filter_file not in _normalize_str(doc_file):
             continue
 
-        # Trata tanto indexação 1-indexed quanto casos legados 0-indexed (onde p_int == page - 1)
-        if p_int == page or (p_int is not None and p_int == page - 1 and meta.get("pagina") == 0):
+        if page in _paginas_do_documento(meta):
             results.append(d)
 
     return results
@@ -313,7 +360,6 @@ def retrieve_relevant_documents(query: str, k: int = 10, filter_query: Optional[
         page_docs = get_documents_by_page(page_num, filename)
         print(f"[vector_ops] Documentos determinísticos encontrados para a página {page_num}: {len(page_docs)}")
 
-    # Executa busca híbrida (BM25 + Vetorial Densa)
     try:
         hybrid_retriever = get_hybrid_retriever(k_dense=k, k_bm25=k)
         hybrid_docs = hybrid_retriever.invoke(query)
@@ -323,7 +369,6 @@ def retrieve_relevant_documents(query: str, k: int = 10, filter_query: Optional[
         dense_retriever.search_kwargs["k"] = k
         hybrid_docs = dense_retriever.invoke(query)
 
-    # Concatena priorizando os documentos da página exata solicitada e deduplica
     ordered_docs = []
     seen_contents = set()
 

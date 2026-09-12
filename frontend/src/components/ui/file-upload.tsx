@@ -4,14 +4,12 @@ const FileUploadComponent = () => {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploadStatus, setUploadStatus] = useState<string>('');
 
-  // 1. Capture the file when selected
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
       setSelectedFile(e.target.files[0]);
     }
   };
 
-  // 2. Send the file to FastAPI when the button is clicked
   const handleUpload = async () => {
     if (!selectedFile) {
       setUploadStatus('Please select a file first.');
@@ -31,7 +29,7 @@ const FileUploadComponent = () => {
       if (response.ok) {
         const data = await response.json();
         setUploadStatus(`Success! Uploaded: ${data.filename}`);
-        setSelectedFile(null); // Clear state after success
+        setSelectedFile(null);
       } else {
         setUploadStatus('Upload failed.');
       }
