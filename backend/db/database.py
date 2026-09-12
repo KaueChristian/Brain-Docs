@@ -2,7 +2,6 @@ import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 from core.config import DB_settings as settings
-import models
 
 _is_sqlite = settings.database_url.startswith("sqlite:")
 
@@ -26,6 +25,7 @@ SessionLocal = sessionmaker(
 )
 
 Base = declarative_base()
+import models  # noqa: E402, F401 (garante o registro dos modelos no Base.metadata)
 
 def get_db():
     db = SessionLocal()

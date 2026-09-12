@@ -75,7 +75,7 @@ ollama pull nomic-embed-text
 
 ### Pré-requisitos do sistema
 
-- **Python 3.10+** e **Node.js**.
+- **Python 3.11 ou 3.12** (versão recomendada e estável; evitar Python 3.14+ por incompatibilidade estrutural com dependências do LangChain/Pydantic v1) e **Node.js**.
 - **Poppler** — necessário para o pipeline de OCR (docTR). No Windows, baixe o [poppler para Windows](https://github.com/oschwartz10612/poppler-windows/releases) e adicione a pasta `bin/` ao PATH. *(Antes isso era instalado automaticamente dentro do container Docker — agora precisa ser feito manualmente uma vez.)*
 
 ### Passo 1: Configurando o Back-End

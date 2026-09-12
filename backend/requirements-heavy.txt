@@ -12,3 +12,22 @@ langchain-ollama
 chromadb
 pandas
 pypdf
+
+# Etapa 1
+# pdfplumber: extracao nativa de PDF com posicao de cada palavra (ING-9). Também
+# decodifica corretamente glifos que o pypdf devolvia como "/period.numerator"
+# (ING-1). MIT, ao contrario do PyMuPDF (AGPL).
+pdfplumber
+# tiktoken: contagem de tokens do chunking (CHK-1). O arquivo BPE fica
+# versionado em data_processing/tokenizer_cache/ para não exigir rede no
+# primeiro uso.
+tiktoken
+# reportlab: gera o corpus sintetico de validacao (tools/gerar_corpus_validacao.py).
+reportlab
+# rank_bm25: backend real do BM25Retriever (langchain_community) usado na busca
+# hibrida de `vector_ops.get_hybrid_retriever`. Sem ele o import falha em tempo
+# de execucao e `retrieve_relevant_documents` cai em SILENCIO para busca densa
+# pura -- a metade lexical da recuperacao (siglas, codigos, numeros de norma)
+# simplesmente deixa de existir sem nenhum erro visivel ao usuario. A dependencia
+# nunca esteve declarada; foi perdida na recriacao do venv em Python 3.12.
+rank_bm25
