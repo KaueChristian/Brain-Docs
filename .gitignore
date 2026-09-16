@@ -99,6 +99,7 @@ local_store/
 
 # === Documentos de Auditoria (Data) ===
 data/raw_pdfs/
+data/user_data/audits/*/
 data/structured/
 
 # bancos de vetores RAG locais (tamanho massivo e re-indexável)

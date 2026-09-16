@@ -78,7 +78,7 @@ def test_chat_semantic_route(mock_llm, mock_retriever):
         "question": "quando foi assinado o contrato 001/2024?",
         "history": [
             {"role": "user", "content": "Olá"},
-            {"role": "assistant", "content": "Olá, sou o assistente de auditoria."}
+            {"role": "ai", "content": "Olá, sou o assistente de auditoria."}
         ]
     }
     

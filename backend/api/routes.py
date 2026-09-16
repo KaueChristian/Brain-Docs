@@ -350,7 +350,7 @@ Nao retorne nada alem do JSON estruturado.
         for msg in history:
             if msg.role == "user":
                 messages.append(HumanMessage(content=msg.content))
-            elif msg.role == "assistant":
+            elif msg.role == "ai":
                 messages.append(AIMessage(content=msg.content))
         messages.append(HumanMessage(content=question))
 
@@ -403,7 +403,7 @@ Nao retorne nada alem do JSON estruturado.
         for msg in history:
             if msg.role == "user":
                 messages.append(HumanMessage(content=msg.content))
-            elif msg.role == "assistant":
+            elif msg.role == "ai":
                 messages.append(AIMessage(content=msg.content))
         messages.append(HumanMessage(content=question))
 

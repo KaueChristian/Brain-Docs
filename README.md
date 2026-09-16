@@ -43,8 +43,20 @@ Parsers responsáveis por preparar os documentos para vetorização no ChromaDB:
 
 ### 2. Front-End (React / Vite / TypeScript)
 
-- `frontend/src/pages/App.tsx`: Interface principal de auditoria com upload de múltiplos arquivos simultâneos e terminal de consulta para o agente.
-- `frontend/src/components/`: Componentes de UI reutilizáveis.
+- `frontend/electron/`: Arquivos de geração do código responsável por executar o app com Electron.
+- `frontend/src/`: Código fonte da aplicação.
+- `frontend/src/components`: Componentes de UI reutilizáveis.
+- `frontend/src/context`: Contextos, Providers e Hooks de informações globais.
+- `frontend/src/features`: Seções de UI separadas para legibilidade.
+- `frontend/src/layouts`: Layouts de UI.
+- `frontend/src/mock`: Mock de dados para testes.
+- `frontend/src/pages`: Páginas da Aplicação.
+- `frontend/src/types`: Serviços auxiliares limitadas por regras de negócio.
+- `frontend/src/types`: Tipos usados pelo frontend.
+- `frontend/src/utils`: Arquivos utilitários de UI.
+- `frontend/vite.config.ts`: Configurações gerais do Vite
+- `frontend/vite.electron.config.ts`: Configurações para comunicação e geração de arquivos entre Vite e Electron.
+- `frontend/vite.preload.config.ts`: Configurações para integração de "preload.cjs".
 
 ---
 
@@ -122,10 +134,13 @@ Abra uma **segunda** aba do terminal:
 ```bash
 cd frontend
 npm install      # somente na primeira vez
+npm run build    # somente na primeira vez ou quando houver mudanças fora do /src/
 npm run dev
 ```
 
-O front-end estará disponível em `http://localhost:5173` e se comunicará com o back-end rodando por padrão em `http://localhost:8000`.
+Isso abrirá uma janela com a aplicação rodando.
+
+> O front-end também estará disponível em `http://localhost:5173` e se comunicará com o back-end rodando por padrão em `http://localhost:8000`.
 
 ---
 
