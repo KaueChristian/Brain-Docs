@@ -54,7 +54,7 @@ Convenção de ID herdada da auditoria original (04/09/2026, commit `a83fb5c`): 
 | ID | Item | Status | Nota |
 |---|---|---|---|
 | GOV-1 | Tracing LangSmith desativado | ✅ | `.env`: `LANGCHAIN_TRACING_V2=false`; chave antiga deve ser rotacionada manualmente no painel do LangSmith |
-| GOV-2 | Autenticação nas rotas `/api` | ✅ | `dependencies=[Depends(get_current_user_uuid)]` em `api/routes.py`; frontend corrigido para enviar `credentials: 'include'` |
+| GOV-2 | Autenticação nas rotas `/api` | ❌ Removido | Removido a pedido do autor em 14/09/2026: sistema simplificado para uso desktop local monousuário sem fricção de login. Telas de login/registro e guards eliminados |
 | GOV-3 | `SECRET_KEY` fora do código + CORS restrito | ✅ | `JWT_SECRET_KEY` via `.env`; `FRONTEND_ORIGIN` substitui `allow_origins=["*"]` |
 | ING-3 | Truncagem silenciosa de documentos longos removida | ✅ | `pdf_parser.py`/`txt_parser.py`: removido `docs[:100]`/`docs[:200]`. **Validado ao vivo em 06/09/2026** com PDF sintético de 120 páginas: `pages_processed: 120`, 120/120 marcadores únicos indexados, incluindo as 20 páginas acima do antigo limite |
 | PRM-1 | Prompt fiduciário do auditor ligado ao fluxo real | ✅ | `ai_engine/prompts.py` religado; validado ao vivo — resposta real do Ollama saiu com as 4 seções (Parecer/Base Normativa/Desvios Materiais/Relação de Evidências). Reforçado em 06/09/2026 (ver PRM-4/PRM-5 abaixo) |
@@ -175,8 +175,7 @@ Sem item de auditoria correspondente porque não existiam no sistema original. V
 
 ```
 backend/
-  api/routes.py          — roteamento SEMANTIC/TABULAR/HYBRID, autenticado (GOV-2)
-  api/user_routes.py      — auth (login/registro/JWT em cookie httpOnly)
+  api/routes.py          — roteamento SEMANTIC/TABULAR/HYBRID, local e monousuário
   ai_engine/prompts.py    — prompt fiduciário do auditor (PRM-1, religado)
   ai_engine/llm_client.py — cliente Ollama; PrefixedOllamaEmbeddings (CHK-5)
   data_processing/
@@ -190,7 +189,6 @@ backend/
     vector_ops.py         — ChromaDB (cosseno, REC-1) + BM25 + híbrida + filtro de página
     pandas_calc.py        — agente Pandas
     file_loaders.py       — leitura de TXT/JSON
-  services/security.py, services/auth.py — JWT, bcrypt
   parsers/                — PDFAgent, TXTAgent (herdam de BaseParser; gravação segura de upload)
   tools/                  — scripts operacionais, não são testes:
                             index_metrics.py       (mede o índice contra as metas da Etapa 1)
@@ -209,8 +207,7 @@ data/
   raw_pdfs/                — PDFs originais indexados
 
 frontend/src/
-  pages/App.tsx           — SPA principal (upload + chat), corrigido para enviar cookie (GOV-2)
-  pages/Login.tsx, Register.tsx
+  pages/App.tsx           — SPA principal (desktop/Electron, sem tela de login)
 ```
 
 **Decisões de arquitetura em andamento (05/09/2026, ainda não implementadas):**
@@ -294,12 +291,15 @@ Ordem definida por dependência técnica (não é ordem arbitrária — ver just
 | 2026-09-11 | Padronização do runtime Python em 3.12 (em substituição ao 3.14) e eliminação de import circular em `database.py` | O Python 3.14 emitiu `UserWarning: Core Pydantic V1 functionality isn't compatible with Python 3.14 or greater` no `langchain_core` devido à camada legada de Pydantic v1 usada por partes do langchain_experimental/langchain. As bibliotecas de IA/vetores (`torch`, `python-doctr`, `chromadb`) têm como padrão homologado e estável o Python 3.12. Em `backend/db/database.py`, `import models` foi movido para após `Base = declarative_base()`, resolvendo o risco de `ImportError` por ciclo de importação ao carregar o módulo diretamente |
 | 2026-09-11 | Toda dependência de runtime precisa estar **declarada** em `requirements-*.txt`, mesmo quando chega por transitividade ou instalação avulsa | O `rank_bm25` funcionava no venv 3.14 sem nunca ter sido declarado, e sumiu quando o ambiente foi recriado em 3.12. O sistema não quebrou: degradou em silêncio para busca densa pura (§6). Uma dependência não declarada é uma funcionalidade que existe por acidente — e neste projeto o acidente custou a metade lexical da recuperação sem nenhum erro visível |
 | 2026-09-11 | Troca de versão de runtime passa a exigir **reindexação de verificação + comparação byte a byte dos documentos-pai**, não só suíte verde | A suíte passou igual antes e depois da migração (41/2) e não detectou nem o `rank_bm25` ausente nem qualquer mudança de ingestão. O que deu garantia real foi reindexar do zero em 3.12 e comparar: 47/48 pais idênticos byte a byte, o 48º diferindo só na parte vinda do OCR. É esse o teste que prova que o pipeline de ingestão é estável entre versões |
+| 2026-09-14 | Remoção completa da camada de autenticação, telas de login e cadastro (GOV-2) | Decisão do autor para simplificar o uso do app em ambiente local monousuário (desktop), eliminando atritos de login e simplificando o fluxo direto para o chat/ingestão. |
 
 ---
 
 ## 8. Changelog
 
 > Toda entrada de código relevante entra aqui, mais recente no topo. Formato: `data — o que mudou — arquivo(s) — por quê`.
+
+- **2026-09-14** — **Remoção completa de telas de login, cadastro e autenticação.** Telas de login e cadastro, guard de rotas, hook de autenticação e tipos de usuário foram excluídos. O frontend inicializa diretamente na interface desktop sem verificações assíncronas de sessão ou spinners de auth. No backend, `api/routes.py` teve a dependência `get_current_user_uuid` removida, o roteador de usuários (`api/user_routes.py`), serviços de segurança/auth (`services/auth.py`, `services/security.py`), modelo e schemas (`models/user.py`, `schemas/user.py`) e os testes de auth guard (`tests/test_auth_guard.py`) foram excluídos, e `tests/conftest.py` foi simplificado.
 
 - **2026-09-11** — **Onda 0 e Onda 1 revalidadas ao vivo sob Python 3.12; 1 regressão da migração corrigida e 2 defeitos novos registrados.** Reexecução completa do `docs/VALIDATION_PROTOCOL.md` depois da troca de runtime: `pytest` (41 passam / 2 falham — as mesmas duas pré-existentes), servidor `uvicorn` real, Ollama real (`llama3.1` + `nomic-embed-text`) e **reindexação do acervo do zero em 3.12**, com as métricas remedidas e preservadas em `data/cache/metrics_PY312.json`. 47 dos 48 documentos-pai saíram byte a byte idênticos aos de 3.14 (o 48º difere em 2 caracteres, e é o que contém as páginas de OCR). Corrigido: **`rank_bm25` ausente do venv novo e nunca declarado em requirements** — a busca híbrida estava caindo em silêncio para densa pura desde a migração (`backend/requirements-heavy.txt`). Corrigido: desempate não determinístico na métrica CHK-2 (`backend/tools/index_metrics.py`), que oscilava entre 3/3 e 2/3 sem o índice mudar. Registrados e **não** corrigidos: `BUG-CHK-4` (pai que começa no meio da página não carrega o marcador daquela página, e o sistema cita como fonte uma página que o modelo não leu) e `BUG-PRM-4` (o modelo às vezes copia uma linha de instrução do prompt para dentro do parecer) — detalhe e evidência em §6. Arquivos alterados: `backend/requirements-heavy.txt`, `backend/tools/index_metrics.py`, `PROJECT_CONTEXT.md`.
 - **2026-09-11** — **Ambiente virtual migrado para Python 3.12 e correção de import circular no banco.** Runtime Python migrado de 3.14 para 3.12.10 via launcher oficial do Windows (`py install 3.12`); novo `venv` recriado com Python 3.12 e todas as dependências de `backend/requirements-light.txt` e `backend/requirements-heavy.txt` reinstaladas com sucesso. O aviso `UserWarning: Core Pydantic V1 functionality isn't compatible with Python 3.14 or greater` emitido pelo `langchain_core` foi completamente sanado. Corrigida a ordem de importação em `backend/db/database.py` (`import models` movido para após `Base = declarative_base()`), eliminando potencial `ImportError` de dependência circular. `README.md` atualizado com o requisito de Python 3.11/3.12. Arquivos alterados: `backend/db/database.py`, `README.md`, `PROJECT_CONTEXT.md`.

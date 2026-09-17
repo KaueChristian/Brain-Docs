@@ -16,7 +16,6 @@ from data_processing.pandas_calc import save_structured_file, get_pandas_audit_a
 from ai_engine.llm_client import get_llm
 from ai_engine.prompts import get_semantic_system_prompt, get_hybrid_system_prompt
 from core.config import settings
-from services.auth import get_current_user_uuid
 
 from langchain_core.tools import Tool
 from langchain_core.prompts import PromptTemplate
@@ -27,14 +26,10 @@ import ast
 from pydantic import BaseModel, Field
 from typing import Literal, List, Optional, Union
 
-# GOV-2: sem esta dependência, /api/ingest e /api/chat ficam publicas — a
-# segunda delas aciona um agente Pandas com allow_dangerous_code=True, ou
-# seja, executa Python gerado a partir da pergunta do usuário. Toda a API
-# de auditoria exige sessão autenticada.
+# API de auditoria local (sem exigência de login para execução desktop local monousuário).
 router = APIRouter(
     prefix="/api",
-    tags=["API"],
-    dependencies=[Depends(get_current_user_uuid)]
+    tags=["API"]
 )
 
 

@@ -1,1 +1,1 @@
-from .user import User
+"""Modelos de banco de dados do Brain-Docs."""
