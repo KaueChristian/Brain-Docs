@@ -23,6 +23,10 @@ export const fileService = {
     return window.electron.files.read(filePath);
   },
 
+  readBytes(filePath: string): Promise<Uint8Array<ArrayBuffer>> {
+    return window.electron.files.readBytes(filePath);
+  },
+
   write(filePath: string, content: string): Promise<void> {
     return window.electron.files.write(filePath, content);
   },

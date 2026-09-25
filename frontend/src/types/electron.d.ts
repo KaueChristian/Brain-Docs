@@ -18,6 +18,8 @@ interface ElectronAPI {
 
     read(filePath: string): Promise<string>;
 
+    readBytes(filePath: string): Promise<Uint8Array<ArrayBuffer>>;
+
     write(filePath: string, content: string): Promise<void>;
   };
 

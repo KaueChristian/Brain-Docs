@@ -14,6 +14,27 @@ const getAuditsDirectory = () => {
   return path.join(getDataDirectory(), "user_data", "audits");
 };
 
+/**
+ * No modo dev os dados ficam em `data/` do repositório, onde `general.json`
+ * já existe versionado. No app empacotado eles ficam em `userData`, que começa
+ * vazio: sem o índice, criar a primeira auditoria falhava com ENOENT e o
+ * diálogo simplesmente não fechava.
+ */
+export const ensureDataDirs = async () => {
+  await fs.mkdir(getAuditsDirectory(), { recursive: true });
+
+  const generalPath = path.join(getAuditsDirectory(), "general.json");
+  try {
+    await fs.access(generalPath);
+  } catch {
+    await fs.writeFile(
+      generalPath,
+      JSON.stringify({ username: "Inspector_401", audits: [] }),
+      "utf-8",
+    );
+  }
+};
+
 export const registerDirHandlers = () => {
   ipcMain.handle("dirs:mkdir", async (_, directoryPath: string) => {
     await fs.mkdir(directoryPath, {

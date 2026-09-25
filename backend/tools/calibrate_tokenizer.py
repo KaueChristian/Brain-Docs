@@ -2,9 +2,11 @@
 Mede o erro do cl100k_base (tiktoken) contra o tokenizador REAL do modelo em uso.
 
 `data_processing/token_utils.py` usa cl100k_base como proxy do tokenizador do
-llama3.1, porque o Ollama nao expoe endpoint de tokenizacao e o tokenizador
-oficial do Llama 3 exigiria download autenticado da Hugging Face. Este script
-existe para que essa escolha seja uma aproximacao MEDIDA e nao uma suposicao.
+LLM configurado (`OLLAMA_LLM_MODEL`), porque o Ollama nao expoe endpoint de
+tokenizacao e o tokenizador oficial exigiria download autenticado da Hugging
+Face. Este script existe para que essa escolha seja uma aproximacao MEDIDA e
+nao uma suposicao -- e precisa ser rodado de novo a cada troca de modelo
+(resultados do llama3.1 e do qwen2.5 em `token_utils.py`).
 
 Truque: o `/api/generate` do Ollama devolve `prompt_eval_count`, que e a
 contagem de tokens que o proprio modelo fez do prompt. Com `num_predict=0` o

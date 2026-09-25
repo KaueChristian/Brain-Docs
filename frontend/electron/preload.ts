@@ -17,6 +17,9 @@ contextBridge.exposeInMainWorld("electron", {
 
     read: (filePath: string) => ipcRenderer.invoke("files:read", filePath),
 
+    readBytes: (filePath: string) =>
+      ipcRenderer.invoke("files:readBytes", filePath),
+
     write: (filePath: string, content: string) =>
       ipcRenderer.invoke("files:write", filePath, content),
   },

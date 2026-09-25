@@ -77,6 +77,11 @@ export const registerFileHandlers = () => {
     return await fs.readFile(filePath, "utf-8");
   });
 
+  // Binário (PDF): ler como utf-8 corromperia os bytes.
+  ipcMain.handle("files:readBytes", async (_, filePath: string) => {
+    return new Uint8Array(await fs.readFile(filePath));
+  });
+
   ipcMain.handle(
     "files:write",
     async (_, filePath: string, content: string) => {

@@ -1,277 +1,389 @@
-import {
-  useState,
-  useEffect,
-  useRef,
-  type FormEvent,
-  type KeyboardEvent,
-} from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { ArrowDown, PanelLeftOpen, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { Audit, AuditMessage } from "@/types/audit";
-import { File, Minus, Send, TextCursor, Trash } from "lucide-react";
+import type { AuditMessage, FonteConsultada } from "@/types/audit";
 import { auditService } from "@/services/auditService";
 import { dirService } from "@/services/dirService";
 import { useCurrentAudit } from "@/context/CurrentAuditContext";
+import { useAuditsResumed } from "@/context/AuditsResumedContext";
+import { useSidebar } from "@/context/SidebarContext";
 import { fileService } from "@/services/fileService";
+import { API_BASE_URL, apiService } from "@/services/apiService";
+import { useStatusBackend, type StatusBackend } from "@/hooks/useStatusBackend";
+import { avancarTrilha, encerrarTrilha, type EtapaViva } from "./trilha";
+import {
+  MensagemAviso,
+  MensagemErro,
+  MensagemParecer,
+  MensagemUsuario,
+  RespostaEmConstrucao,
+} from "./MensagensChat";
+import { ConversaVazia } from "./ConversaVazia";
+import { Composer } from "./Composer";
+
+/** Distância do fim (px) abaixo da qual a conversa acompanha o texto novo. */
+const TOLERANCIA_FIM = 64;
 
 export const QueryTerminal = () => {
   const { currentAudit, setCurrentAudit } = useCurrentAudit();
+  const { setAuditsResumed } = useAuditsResumed();
+  const { aberta, alternar } = useSidebar();
+  const navigate = useNavigate();
+  const { status, info } = useStatusBackend();
+
   const [inputMessage, setInputMessage] = useState("");
-  const [isChatting, setIsChatting] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  // Auditoria que está esperando um parecer. Guardar o id (e não só um
+  // booleano) impede que a resposta em construção apareça dentro de outra
+  // auditoria aberta no meio da espera.
+  const [chatAuditId, setChatAuditId] = useState<string>();
+  const [streamText, setStreamText] = useState("");
+  const [trilha, setTrilha] = useState<EtapaViva[]>([]);
+  const [noFim, setNoFim] = useState(true);
 
+  const abortRef = useRef<AbortController>(undefined);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const rolagemRef = useRef<HTMLDivElement>(null);
+  const conteudoRef = useRef<HTMLDivElement>(null);
+  const noFimRef = useRef(true);
+
+  const auditId = currentAudit?.meta.id;
+  const mensagens = currentAudit?.contents ?? [];
+  const isChatting = chatAuditId !== undefined;
+  const conversandoAqui = isChatting && chatAuditId === auditId;
+
+  const anexar = (id: string, msg: AuditMessage) =>
+    setCurrentAudit((atual) =>
+      atual?.meta.id === id ? { ...atual, contents: [...atual.contents, msg] } : atual,
+    );
+
+  const rolarParaFim = (comportamento: ScrollBehavior = "auto") => {
+    const el = rolagemRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: comportamento });
+  };
+
+  // Ao abrir uma auditoria: começa no fim da conversa, com o campo em foco.
+  useLayoutEffect(() => {
+    noFimRef.current = true;
+    setNoFim(true);
+    rolarParaFim();
+    textareaRef.current?.focus();
+  }, [auditId]);
+
+  // Qualquer crescimento do conteúdo (mensagem nova, texto do parecer sendo
+  // revelado, trilha que ganha uma etapa) mantém o fim à vista — a menos que o
+  // usuário tenha rolado para cima para reler algo.
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [currentAudit?.contents.length]);
+    const conteudo = conteudoRef.current;
+    if (!conteudo) return;
+    const observador = new ResizeObserver(() => {
+      if (noFimRef.current) rolarParaFim();
+    });
+    observador.observe(conteudo);
+    return () => observador.disconnect();
+  }, []);
 
-  const handleSubmit = async (e?: FormEvent) => {
-    e?.preventDefault();
+  const aoRolar = () => {
+    const el = rolagemRef.current;
+    if (!el) return;
+    const fim = el.scrollHeight - el.scrollTop - el.clientHeight < TOLERANCIA_FIM;
+    noFimRef.current = fim;
+    setNoFim(fim);
+  };
+
+  const handleSubmit = async () => {
     if (!currentAudit) return;
 
     const trimmedMessage = inputMessage.trim();
-
     if (!trimmedMessage || isChatting) return;
 
+    const audit = currentAudit;
+    const id = audit.meta.id;
+    const controle = new AbortController();
+    abortRef.current = controle;
+
+    setChatAuditId(id);
+    setInputMessage("");
+    setTrilha([]);
+    setStreamText("");
+    noFimRef.current = true;
+
+    let trilhaAtual: EtapaViva[] = [];
+    let fontes: FonteConsultada[] = [];
+
     try {
-      setIsChatting(true);
-      setInputMessage("");
-
-      await (async () => {
-        const userMsg: AuditMessage = {
-          role: "user",
-          content: trimmedMessage,
-        };
-
-        currentAudit.contents.push(userMsg);
-        await auditService.logContent(currentAudit.meta.id, userMsg);
-
-        const historyPayload: AuditMessage[] = currentAudit.contents.map(
-          (m) => ({
-            role: m.role === "ai" ? "ai" : "user",
-            content: m.content,
-          }),
-        );
-
-        const res = await fetch("http://localhost:8000/api/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            question: trimmedMessage,
-            history: historyPayload,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Erro no chat");
-
-        const aiResponse: AuditMessage = {
-          role: "ai",
-          content: data.answer,
-        };
-
-        await auditService.logContent(currentAudit.meta.id, aiResponse);
-        currentAudit.contents.push(aiResponse);
-      })();
-    } catch (error: unknown) {
-      const errorMsg: AuditMessage = {
-        role: "error",
-        content: (error as Error).message,
+      const userMsg: AuditMessage = {
+        role: "user",
+        content: trimmedMessage,
       };
-      currentAudit.contents.push(errorMsg);
+
+      anexar(id, userMsg);
+      await auditService.logContent(id, userMsg);
+
+      // Mesmo histórico de antes, inclusive a pergunta atual (duplicação
+      // registrada no §6 do PROJECT_CONTEXT, não alterada aqui). Só o `aviso`,
+      // que é nota local da tela, fica de fora.
+      const historyPayload: AuditMessage[] = [...audit.contents, userMsg]
+        .filter((m) => m.role !== "aviso")
+        .map((m) => ({
+          role: m.role === "ai" ? "ai" : "user",
+          content: m.content,
+        }));
+
+      const answer = await apiService.chatStream(trimmedMessage, historyPayload, {
+        signal: controle.signal,
+        onStage: (stage, info) => {
+          trilhaAtual = avancarTrilha(trilhaAtual, stage, info, performance.now());
+          setTrilha(trilhaAtual);
+        },
+        onToken: (t) => setStreamText((atual) => atual + t),
+        onDone: (sources) => {
+          fontes = sources.map((s) => ({ arquivo: s.filename, pagina: s.page ?? null }));
+        },
+      });
+
+      const aiResponse: AuditMessage = {
+        role: "ai",
+        content: answer,
+        trilha: encerrarTrilha(trilhaAtual, performance.now()),
+        ...(fontes.length > 0 ? { fontes } : {}),
+      };
+
+      await auditService.logContent(id, aiResponse);
+      anexar(id, aiResponse);
+    } catch (error: unknown) {
+      if (controle.signal.aborted) {
+        anexar(id, {
+          role: "aviso",
+          content: "consulta interrompida — nenhum parecer foi emitido",
+        });
+      } else {
+        anexar(id, { role: "error", content: mensagemDeErro(error) });
+      }
     } finally {
-      setIsChatting(false);
+      abortRef.current = undefined;
+      setChatAuditId(undefined);
+      setStreamText("");
+      setTrilha([]);
     }
   };
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      handleSubmit();
-    }
+  const excluirAuditoria = async () => {
+    if (!currentAudit) return;
+    const id = currentAudit.meta.id;
+
+    if (chatAuditId === id) abortRef.current?.abort();
+
+    const generalDataPath = await dirService.generalDataPath();
+    const general = JSON.parse(await fileService.read(generalDataPath));
+
+    general.audits = general.audits.filter((a: string) => a != id);
+    await fileService.write(generalDataPath, JSON.stringify(general));
+
+    // Antes a auditoria excluída continuava na lista lateral, e a URL
+    // continuava apontando para ela.
+    setAuditsResumed((lista) => lista.filter((a) => a.id !== id));
+    setCurrentAudit(undefined);
+    navigate("/app");
+    dirService.rmAuditDir(id);
   };
 
   return (
-    <section className="flex flex-col h-full bg-neutral-100 w-full">
-      <header className="flex flex-col p-3 gap-1 border-b border-neutral-300 shrink-0">
-        <div className="flex justify-between">
-          <h2 className="text-2xl">{currentAudit?.meta.name}</h2>
-          <button
-            onClick={async () => {
-              if (!currentAudit) return;
-
-              const generalDataPath = await dirService.generalDataPath();
-              const general = JSON.parse(
-                await fileService.read(generalDataPath),
-              );
-
-              general.audits = general.audits.filter(
-                (a: string) => a != currentAudit.meta.id,
-              );
-              await fileService.write(generalDataPath, JSON.stringify(general));
-
-              setCurrentAudit(undefined);
-              dirService.rmAuditDir(currentAudit?.meta.id);
-            }}
-            className="
-              text-red-900 p-0 bg-red-200 aspect-square grid
-              place-items-center rounded cursor-pointer hover:bg-red-300
-            "
+    <section className="flex flex-col h-full w-full min-w-0">
+      <header className="h-14 shrink-0 flex items-center gap-2 border-b border-fio/80 px-4">
+        {!aberta && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={alternar}
+            title="Mostrar barra lateral (Ctrl+B)"
+            aria-label="Mostrar barra lateral"
+            className="animate-surgir"
           >
-            <Trash className="h-4" />
-          </button>
-        </div>
+            <PanelLeftOpen />
+          </Button>
+        )}
 
-        <div className="flex items-center justify-between gap-4">
-          <p className="text-details text-neutral-500">
-            Terminal de consulta • llama3.1 • nomic-embed
-          </p>
+        <h1
+          key={auditId}
+          className="min-w-0 truncate font-serif text-[1.3rem] leading-tight tracking-[-0.01em] animate-surgir"
+        >
+          {currentAudit?.meta.name}
+        </h1>
 
-          <div className="rounded-xs text-emerald-500 flex gap-1.5 items-center uppercase text-[10px] w-fit font-mono font-bold">
-            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span>online</span>
-          </div>
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <StatusMotor status={status} modelo={info?.llm} />
+          <ExcluirAuditoria key={auditId} onExcluir={excluirAuditoria} />
         </div>
       </header>
 
-      <TerminalTexts
-        currentAudit={currentAudit}
-        messagesEndRef={messagesEndRef}
-      />
+      <div className="relative flex-1 min-h-0">
+        {/* Sem scroll anchoring: quem decide manter o fim à vista é o
+            observador acima; o ajuste automático do navegador brigava com ele
+            quando a resposta em construção era trocada pelo parecer final. */}
+        <div
+          ref={rolagemRef}
+          onScroll={aoRolar}
+          className="h-full overflow-y-auto [overflow-anchor:none]"
+        >
+          {/* Sem `key` aqui: o ResizeObserver guarda este elemento, e recriá-lo
+              ao trocar de auditoria deixava o observador preso ao antigo. */}
+          <div
+            ref={conteudoRef}
+            className="mx-auto flex min-h-full w-full max-w-[48.5rem] flex-col gap-8 px-5 pt-8 pb-6"
+          >
+            {mensagens.length === 0 && !conversandoAqui ? (
+              <ConversaVazia
+                onEscolher={(pergunta) => {
+                  setInputMessage(pergunta);
+                  textareaRef.current?.focus();
+                }}
+              />
+            ) : (
+              mensagens.map((msg, idx) => {
+                const key = `${auditId}-${idx}`;
+                const ultima = idx === mensagens.length - 1 && !conversandoAqui;
 
-      <TerminalInput
+                if (msg.role === "ai") return <MensagemParecer key={key} mensagem={msg} ultima={ultima} />;
+                if (msg.role === "error") return <MensagemErro key={key} content={msg.content} />;
+                if (msg.role === "aviso") return <MensagemAviso key={key} content={msg.content} />;
+                return <MensagemUsuario key={key} content={msg.content} />;
+              })
+            )}
+
+            {conversandoAqui && <RespostaEmConstrucao trilha={trilha} texto={streamText} />}
+          </div>
+        </div>
+
+        {/* Esmaece o texto que passa por baixo do campo de pergunta. */}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-papel to-transparent"
+        />
+
+        <button
+          type="button"
+          onClick={() => {
+            noFimRef.current = true;
+            rolarParaFim("smooth");
+          }}
+          aria-label="Ir para o fim da conversa"
+          tabIndex={noFim ? -1 : 0}
+          className={`
+            absolute bottom-3 left-1/2 grid size-9 -translate-x-1/2 place-items-center rounded-full
+            border border-fio bg-white text-tinta shadow-folha outline-none cursor-pointer
+            transition-[opacity,transform] duration-200 ease-saida
+            hover:bg-papel focus-visible:ring-3 focus-visible:ring-theme/30
+            ${noFim ? "pointer-events-none translate-y-2 opacity-0" : "translate-y-0 opacity-100"}
+          `}
+        >
+          <ArrowDown className="size-4" />
+        </button>
+      </div>
+
+      <Composer
         value={inputMessage}
-        isChatting={isChatting}
         onChange={setInputMessage}
         onSubmit={handleSubmit}
-        onKeyDown={handleKeyDown}
+        onStop={() => {
+          abortRef.current?.abort();
+          textareaRef.current?.focus();
+        }}
+        isChatting={conversandoAqui}
+        bloqueado={isChatting && !conversandoAqui}
+        modelo={info?.llm}
+        textareaRef={textareaRef}
       />
     </section>
   );
 };
 
-const TerminalTexts = ({
-  currentAudit,
-  messagesEndRef,
-}: {
-  currentAudit?: Audit;
-  messagesEndRef: React.RefObject<HTMLDivElement | null>;
-}) => {
+/** Falha de rede vira instrução; as demais mantêm a mensagem do backend. */
+const mensagemDeErro = (error: unknown) =>
+  error instanceof TypeError
+    ? `O backend não respondeu em ${API_BASE_URL}. Confira se o servidor está rodando e envie a pergunta de novo.`
+    : (error as Error).message;
+
+const STATUS: Record<StatusBackend, { rotulo: string; ponto: string; caixa: string }> = {
+  online: {
+    rotulo: "Motor local ativo",
+    ponto: "bg-theme",
+    caixa: "border-fio bg-white/70 text-grafite",
+  },
+  offline: {
+    rotulo: "Backend fora do ar",
+    ponto: "bg-erro",
+    caixa: "border-erro/25 bg-erro-soft text-erro",
+  },
+  verificando: {
+    rotulo: "Verificando o backend",
+    ponto: "bg-grafite/40",
+    caixa: "border-fio bg-white/70 text-grafite",
+  },
+};
+
+const StatusMotor = ({ status, modelo }: { status: StatusBackend; modelo?: string }) => {
+  const { rotulo, ponto, caixa } = STATUS[status];
+
   return (
-    <div className="flex-1 overflow-y-auto p-8">
-      <div className="w-full max-w-4xl flex flex-col mx-auto">
-        {currentAudit && currentAudit.contents.length > 0 ? (
-          <div className="flex flex-col justify-end h-full gap-6">
-            {currentAudit.contents.map((msg, idx) => {
-              const isAi = msg.role === "ai";
-              const isError = msg.role === "error";
-
-              return (
-                <div
-                  key={`${currentAudit.meta.id}-${idx}`}
-                  className={`flex flex-col w-full ${isAi || isError ? "items-start" : "items-end"}`}
-                >
-                  <span
-                    className={`text-details text-[10px] text-${isAi ? "theme" : isError ? "red-500" : "neutral-500"}`}
-                  >
-                    {isAi ? "ai" : isError ? "erro" : "inspector_401"}
-                  </span>
-
-                  <div
-                    className={`
-                      px-4 py-2.5 rounded border max-w-3xl text-sm leading-relaxed whitespace-pre-wrap
-                      ${
-                        isAi
-                          ? "bg-neutral-50 border-neutral-300"
-                          : isError
-                            ? "bg-red-200 border-red-500 text-red-900"
-                            : "bg-neutral-200 border-neutral-300 text-neutral-900"
-                      }
-                    `}
-                    style={{
-                      boxShadow: `${
-                        isAi && "16px 0 0 -14px var(--color-theme) inset"
-                      }`,
-                    }}
-                  >
-                    {msg.role === "error" && "ERRO: "}
-                    {msg.content}
-                  </div>
-                </div>
-              );
-            })}
-
-            <div ref={messagesEndRef} className="shrink-0 h-px" />
-          </div>
-        ) : (
-          <div className="w-full h-full my-auto mt-64 flex flex-col gap-3 justify-center items-center text-neutral-400 select-none">
-            <div className="flex gap-1.5 items-center opacity-75">
-              <File className="w-6 h-6" strokeWidth={1.5} />
-              <Minus className="w-4 h-4" strokeWidth={1.5} />
-              <TextCursor className="w-6 h-6" strokeWidth={1.5} />
-            </div>
-            <p className="text-base text-center">
-              Envie alguma pergunta ou importe algum arquivo para iniciar a
-              auditoria...
-            </p>
-          </div>
+    <span
+      role="status"
+      title={`Backend em ${API_BASE_URL}${modelo ? ` · modelo ${modelo}` : ""}`}
+      className={`hidden sm:inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-[12px] transition-colors duration-300 ${caixa}`}
+    >
+      <span className="relative flex size-2">
+        {status === "online" && (
+          <span aria-hidden className="absolute inset-0 rounded-full bg-theme animate-onda" />
         )}
-      </div>
-    </div>
+        <span className={`relative size-2 rounded-full ${ponto}`} />
+      </span>
+      {rotulo}
+    </span>
   );
 };
 
-const TerminalInput = ({
-  value,
-  isChatting,
-  onChange,
-  onSubmit,
-  onKeyDown,
-}: {
-  value: string;
-  isChatting: boolean;
-  onChange: (value: string) => void;
-  onSubmit: (e?: FormEvent) => void;
-  onKeyDown: (e: KeyboardEvent<HTMLInputElement>) => void;
-}) => {
-  const isInputEmpty = !value.trim();
+/**
+ * Excluir apaga a conversa inteira do disco. Antes era um clique só, sem
+ * confirmação, num botão vermelho ao lado do título.
+ */
+const ExcluirAuditoria = ({ onExcluir }: { onExcluir: () => void }) => {
+  const [confirmando, setConfirmando] = useState(false);
+
+  useEffect(() => {
+    if (!confirmando) return;
+    const aoTeclar = (e: KeyboardEvent) => e.key === "Escape" && setConfirmando(false);
+    window.addEventListener("keydown", aoTeclar);
+    return () => window.removeEventListener("keydown", aoTeclar);
+  }, [confirmando]);
+
+  if (!confirmando) {
+    return (
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        onClick={() => setConfirmando(true)}
+        title="Excluir auditoria"
+        aria-label="Excluir auditoria"
+        className="hover:bg-erro-soft hover:text-erro"
+      >
+        <Trash2 />
+      </Button>
+    );
+  }
 
   return (
-    <div className="border-t p-3 flex flex-col gap-2 bg-neutral-200 border-neutral-300 shrink-0">
-      <form
-        onSubmit={onSubmit}
-        className="flex gap-2 max-w-4xl w-full mx-auto items-center"
-      >
-        <input
-          type="text"
-          value={value}
-          disabled={isChatting}
-          onChange={(e) => onChange(e.target.value)}
-          onKeyDown={onKeyDown}
-          placeholder="Digite sua mensagem..."
-          className="rounded-md border px-3 py-2 w-full border-neutral-300 bg-neutral-50 disabled:opacity-50"
-        />
-
-        <Button
-          type="submit"
-          variant="default"
-          size="icon"
-          disabled={isChatting || isInputEmpty}
-        >
-          <Send className="w-4 h-4" />
-        </Button>
-      </form>
-
-      <div className="flex text-[0.7rem] items-center justify-center gap-1 text-subtle">
-        <p>
-          <kbd className="font-sans px-1 bg-neutral-300 rounded">Enter</kbd>{" "}
-          envia
-        </p>
-        <Minus rotate={90} />
-        <p>
-          <kbd className="font-sans px-1 bg-neutral-300 rounded">
-            Shift + Enter
-          </kbd>{" "}
-          quebra linha
-        </p>
-      </div>
+    <div
+      role="group"
+      aria-label="Confirmar exclusão"
+      className="flex items-center gap-1 rounded-full border border-erro/25 bg-erro-soft py-1 pl-3 pr-1 animate-surgir"
+    >
+      <span className="text-[12.5px] text-erro">Excluir a auditoria e a conversa?</span>
+      <Button size="xs" variant="ghost" onClick={() => setConfirmando(false)} autoFocus>
+        Cancelar
+      </Button>
+      <Button size="xs" variant="destructive" onClick={onExcluir}>
+        Excluir
+      </Button>
     </div>
   );
 };

@@ -1,0 +1,206 @@
+import { fileService } from "./fileService";
+
+// Porta do backend local. Configurável por `VITE_API_BASE_URL` no build, para
+// não exigir recompilar o app quando o uvicorn roda em outra porta.
+export const API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+
+// Extensões que o backend de fato processa (ver `ingest_document` em
+// backend/api/routes.py). Oferecer outras no diálogo só gera erro depois.
+export const INGEST_EXTENSIONS = ["pdf", "txt", "csv", "json"];
+
+interface IngestFileResult {
+  filename: string;
+  status: string;
+  message?: string;
+  pages_processed?: number;
+}
+
+/**
+ * O FastAPI devolve `detail` como string (HTTPException) ou como lista de
+ * erros de validação (422). Sem este tratamento a lista virava "[object Object]".
+ */
+export const apiErrorMessage = (data: unknown, fallback: string): string => {
+  const detail = (data as { detail?: unknown } | null)?.detail;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((d) => `${(d.loc ?? []).join(".")}: ${d.msg ?? JSON.stringify(d)}`)
+      .join("; ");
+  }
+  return fallback;
+};
+
+/** Dados que o backend anexa a alguns eventos de etapa (ver `chat_stream`). */
+export interface StageInfo {
+  /** Em `roteado`: SEMANTIC, TABULAR ou HYBRID. */
+  destination?: string;
+  /** Em `gerando`: quantos trechos entraram no contexto do modelo. */
+  fontes?: number;
+}
+
+export interface SourceItem {
+  content: string;
+  filename: string;
+  page?: number | string | null;
+}
+
+export interface ChatStreamHandlers {
+  onStage: (stage: ChatStage, info: StageInfo) => void;
+  onToken: (text: string) => void;
+  /** Fim do parecer, com os trechos que de fato entraram no contexto. */
+  onDone?: (sources: SourceItem[]) => void;
+  /** Interrompe a leitura do stream (botão de parar). */
+  signal?: AbortSignal;
+}
+
+export type ChatStage =
+  | "roteando"
+  | "roteado"
+  | "reescrevendo"
+  | "buscando"
+  | "calculando"
+  | "gerando";
+
+/** Texto mostrado ao usuário em cada etapa lenta anterior à geração. */
+export const STAGE_LABELS: Record<ChatStage, string> = {
+  roteando: "classificando a pergunta",
+  roteado: "definindo a estratégia de consulta",
+  reescrevendo: "reformulando a pergunta para a busca",
+  buscando: "consultando o acervo indexado",
+  calculando: "executando o cálculo sobre os dados",
+  gerando: "redigindo o parecer",
+};
+
+interface StreamEvent extends StageInfo {
+  type: "status" | "token" | "done" | "error";
+  stage?: ChatStage;
+  text?: string;
+  detail?: string;
+  sources?: SourceItem[];
+}
+
+/** O que o backend informa sobre os modelos em uso (`GET /api/status`). */
+export interface InfoBackend {
+  llm: string;
+  embeddings: string;
+  num_ctx: number;
+  num_predict: number;
+}
+
+export const apiService = {
+  /**
+   * Backend no ar e modelos em uso; `null` quando não responde. O nome do
+   * modelo vem daqui para a tela não afirmar um modelo que não está rodando.
+   */
+  async status(): Promise<InfoBackend | null> {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/status`, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(4000),
+      });
+      return res.ok ? await res.json() : null;
+    } catch {
+      return null;
+    }
+  },
+
+  /**
+   * Consome `/api/chat/stream` (Server-Sent Events) e entrega cada pedaço do
+   * parecer assim que o modelo o gera, além da etapa corrente enquanto ainda
+   * não há texto — a resposta leva de 30s a 2min e antes disso a tela ficava
+   * parada, sem indicar se o sistema estava trabalhando.
+   */
+  async chatStream(
+    question: string,
+    history: { role: string; content: string }[],
+    handlers: ChatStreamHandlers,
+  ): Promise<string> {
+    const res = await fetch(`${API_BASE_URL}/api/chat/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, history }),
+      signal: handlers.signal,
+    });
+
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(apiErrorMessage(data, `Erro no chat (HTTP ${res.status})`));
+    }
+    if (!res.body) throw new Error("Resposta de streaming sem corpo.");
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let answer = "";
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+
+      // Eventos SSE são separados por linha em branco; o último pedaço do
+      // buffer pode estar incompleto e fica para a próxima leitura.
+      const partes = buffer.split("\n\n");
+      buffer = partes.pop() ?? "";
+
+      for (const parte of partes) {
+        const linha = parte.split("\n").find((l) => l.startsWith("data:"));
+        if (!linha) continue;
+
+        let evento: StreamEvent;
+        try {
+          evento = JSON.parse(linha.slice(5).trim());
+        } catch {
+          continue;
+        }
+
+        if (evento.type === "status" && evento.stage) {
+          handlers.onStage(evento.stage, {
+            destination: evento.destination,
+            fontes: evento.fontes,
+          });
+        } else if (evento.type === "token" && evento.text) {
+          answer += evento.text;
+          handlers.onToken(evento.text);
+        } else if (evento.type === "done") {
+          handlers.onDone?.(evento.sources ?? []);
+        } else if (evento.type === "error") {
+          throw new Error(evento.detail || "Falha ao gerar a resposta.");
+        }
+      }
+    }
+
+    if (!answer.trim()) throw new Error("O modelo não retornou nenhuma resposta.");
+    return answer.trim();
+  },
+
+  /**
+   * BUG-UI-1: o endpoint recebe o CONTEÚDO do arquivo como multipart
+   * (`files: list[UploadFile]`), não um caminho. O processo principal lê os
+   * bytes do disco e eles seguem como upload, igual à UI web anterior.
+   */
+  async ingest(filePath: string, fileName: string): Promise<IngestFileResult> {
+    const bytes = await fileService.readBytes(filePath);
+
+    const formData = new FormData();
+    formData.append("files", new Blob([bytes]), fileName);
+
+    const res = await fetch(`${API_BASE_URL}/api/ingest`, {
+      method: "POST",
+      body: formData,
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(apiErrorMessage(data, `Erro na ingestão (HTTP ${res.status})`));
+
+    // O endpoint responde 200 mesmo quando o arquivo falha; o status real de
+    // cada arquivo vem em `results`.
+    const result: IngestFileResult | undefined = data?.results?.[0];
+    if (!result) throw new Error("Resposta de ingestão sem resultado.");
+    if (result.status !== "success") {
+      throw new Error(result.message || "Falha ao processar o arquivo.");
+    }
+    return result;
+  },
+};

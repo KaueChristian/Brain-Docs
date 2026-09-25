@@ -1,6 +1,7 @@
 import time
 import os
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi.responses import StreamingResponse
 
 from api.models import ChatRequest, ChatResponse, ChatMessage, SourceItem
 from parsers.pdf_parser import PDFAgent
@@ -200,6 +201,19 @@ _PREAMBULOS_CONDENSACAO = re.compile(
     re.IGNORECASE,
 )
 
+# BUG-COND-3: quando a pergunta já é independente, o llama3.1:8b às vezes não a
+# devolve -- comenta a tarefa ("A pergunta de acompanhamento já é independente
+# e não requer reformulação. Portanto, a resposta é:"). Essa frase passava pelo
+# saneamento e virava a query de busca. Linha assim não é pergunta nenhuma.
+_META_COMENTARIO_CONDENSACAO = re.compile(
+    r"pergunta\s+de\s+acompanhamento"
+    r"|j[aá]\s+(?:[eé]|est[aá])\s+(?:uma\s+)?(?:pergunta\s+)?independente"
+    r"|n[aã]o\s+(?:precisa|requer|necessita)\s+(?:ser\s+)?(?:de\s+)?reformula"
+    r"|n[aã]o\s+h[aá]\s+necessidade\s+de\s+reformula"
+    r"|a\s+resposta\s+[eé]\s*:?\s*$",
+    re.IGNORECASE,
+)
+
 
 def _sanitize_condensed(condensed: str, original: str) -> str:
     """
@@ -215,12 +229,14 @@ def _sanitize_condensed(condensed: str, original: str) -> str:
     if not condensed:
         return original
 
-    texto = condensed.strip()
-    # Se veio em várias linhas, a reformulação costuma ser a primeira não-vazia.
-    linhas = [ln.strip() for ln in texto.splitlines() if ln.strip()]
-    if linhas:
-        texto = linhas[0]
-    texto = _PREAMBULOS_CONDENSACAO.sub("", texto).strip()
+    # Se veio em várias linhas, a reformulação costuma ser a primeira não-vazia
+    # -- desde que não seja comentário da LLM sobre a própria tarefa (BUG-COND-3).
+    linhas = [ln.strip() for ln in condensed.strip().splitlines() if ln.strip()]
+    linhas = [ln for ln in linhas if not _META_COMENTARIO_CONDENSACAO.search(ln)]
+    if not linhas:
+        print("[Semantic] Reescrita era comentário sobre a tarefa; usando a pergunta original.")
+        return original
+    texto = _PREAMBULOS_CONDENSACAO.sub("", linhas[0]).strip()
     texto = texto.strip('"').strip("'").strip()
 
     if not texto:
@@ -231,14 +247,79 @@ def _sanitize_condensed(condensed: str, original: str) -> str:
         return original
     return texto
 
-@router.post("/chat", response_model=ChatResponse)
-def chat(request: ChatRequest):
-    llm = get_llm(temperature=0.0)
-    question = request.question
-    history = request.history or []
+def _fontes_dos_documentos(docs) -> List[SourceItem]:
+    """
+    Converte os documentos recuperados em `SourceItem`.
 
+    Extraido de dentro do `chat` porque o fluxo SEMANTIC, o HYBRID e agora o
+    streaming faziam esta mesma conversao copiada tres vezes.
+    """
+    fontes: List[SourceItem] = []
+    for doc in docs:
+        content = doc.page_content
+        if isinstance(content, bytes):
+            content = content.decode("utf-8", errors="replace")
+        elif isinstance(content, str) and (content.startswith("b'") or content.startswith('b"')):
+            try:
+                content = ast.literal_eval(content).decode("utf-8", errors="replace")
+            except Exception:
+                pass
+
+        filename = doc.metadata.get("nome_arquivo", doc.metadata.get("source", "Desconhecido"))
+        if filename != "Desconhecido":
+            filename = os.path.basename(filename)
+
+        page = doc.metadata.get("pagina", doc.metadata.get("page", None))
+        if isinstance(page, str) and page.isdigit():
+            page = int(page)
+
+        fontes.append(SourceItem(content=content, filename=filename, page=page))
+    return fontes
+
+
+AVISO_CORTE = (
+    "\n\n---\n*Parecer interrompido: o modelo atingiu o limite de {n} tokens de "
+    "resposta (`OLLAMA_NUM_PREDICT`). O texto acima está incompleto — refaça a "
+    "pergunta de forma mais específica.*"
+)
+
+
+def _foi_cortada(mensagem) -> bool:
+    """
+    O Ollama devolve `done_reason: "length"` quando a geração para no teto de
+    `num_predict` (e `"stop"` quando o modelo termina sozinho). Parecer cortado
+    no meio precisa ser declarado como tal -- um texto truncado lido como
+    completo é pior que nenhum texto.
+    """
+    meta = getattr(mensagem, "response_metadata", None) or {}
+    return meta.get("done_reason") == "length"
+
+
+def _aviso_corte() -> str:
+    return AVISO_CORTE.format(n=settings.OLLAMA_NUM_PREDICT)
+
+
+def _mensagens(system_content: str, question: str, history: List[ChatMessage]):
+    """Monta a conversa entregue ao modelo (sistema + histórico + pergunta)."""
+    messages = [SystemMessage(content=system_content)]
+    for msg in history:
+        if msg.role == "user":
+            messages.append(HumanMessage(content=msg.content))
+        elif msg.role == "ai":
+            messages.append(AIMessage(content=msg.content))
+    messages.append(HumanMessage(content=question))
+    return messages
+
+
+def rotear_pergunta(question: str, history: List[ChatMessage], llm) -> str:
+    """
+    Decide a ferramenta (TABULAR/SEMANTIC/HYBRID) e aplica o fallback do CTX-4.
+
+    Era o primeiro bloco do `chat`; virou função para que a rota de streaming
+    use exatamente o mesmo roteamento, e não uma cópia que envelhece sozinha.
+    """
     chat_history_str = "\n".join([f"{msg.role}: {msg.content}" for msg in history])
-    
+
     routing_prompt = f"""Voce e o roteador de intencoes inteligente do sistema de auditoria 'Brain-Docs'.
 Seu trabalho e analisar a pergunta do usuario e o historico de conversa para decidir qual ferramenta deve ser acionada.
 Opcoes de destino:
@@ -288,6 +369,33 @@ Nao retorne nada alem do JSON estruturado.
         print("[Roteador] TABULAR selecionado sem planilhas carregadas — reclassificando para SEMANTIC.")
         destination = "SEMANTIC"
 
+    return destination
+
+
+@router.get("/status")
+def status():
+    """
+    Modelos em uso, para a tela dizer a verdade sobre o que está rodando.
+
+    O nome do modelo era escrito à mão no frontend ("llama3.1") e ficaria
+    errado a cada troca de modelo. Também serve de checagem de "backend no ar".
+    """
+    return {
+        "llm": settings.OLLAMA_LLM_MODEL,
+        "embeddings": settings.OLLAMA_EMBEDDING_MODEL,
+        "num_ctx": settings.OLLAMA_NUM_CTX,
+        "num_predict": settings.OLLAMA_NUM_PREDICT,
+    }
+
+
+@router.post("/chat", response_model=ChatResponse)
+def chat(request: ChatRequest):
+    llm = get_llm(temperature=0.0)
+    question = request.question
+    history = request.history or []
+
+    destination = rotear_pergunta(question, history, llm)
+
     sources: List[SourceItem] = []
     logs: List[str] = []
     answer = ""
@@ -314,45 +422,20 @@ Nao retorne nada alem do JSON estruturado.
                 logs=[]
             )
 
-        for doc in docs:
-            content = doc.page_content
-            if isinstance(content, bytes):
-                content = content.decode("utf-8", errors="replace")
-            elif isinstance(content, str) and (content.startswith("b'") or content.startswith('b"')):
-                try:
-                    content = ast.literal_eval(content).decode("utf-8", errors="replace")
-                except Exception:
-                    pass
-
-            filename = doc.metadata.get("nome_arquivo", doc.metadata.get("source", "Desconhecido"))
-            if filename != "Desconhecido":
-                filename = os.path.basename(filename)
-
-            page = doc.metadata.get("pagina", doc.metadata.get("page", None))
-            if isinstance(page, str) and page.isdigit():
-                page = int(page)
-
-            sources.append(SourceItem(content=content, filename=filename, page=page))
-
+        sources = _fontes_dos_documentos(docs)
         context_str, sources = montar_contexto(docs, sources)
 
         # PRM-1: prompt fiduciário do auditor (persona NBC TA 200/240, CoT
         # probatório, saída em 4 seções) — antes desta correção, este bloco
         # usava um texto genérico de 5 linhas sem nenhuma dessas garantias.
         system_content = get_semantic_system_prompt(context_str, pergunta=question)
-
-        messages = [SystemMessage(content=system_content)]
-        for msg in history:
-            if msg.role == "user":
-                messages.append(HumanMessage(content=msg.content))
-            elif msg.role == "ai":
-                messages.append(AIMessage(content=msg.content))
-        messages.append(HumanMessage(content=question))
+        messages = _mensagens(system_content, question, history)
 
         try:
             response = llm.invoke(messages)
             answer = response.content if hasattr(response, "content") else str(response)
-            return ChatResponse(answer=answer.strip(), sources=sources, logs=[])
+            answer = answer.strip() + (_aviso_corte() if _foi_cortada(response) else "")
+            return ChatResponse(answer=answer, sources=sources, logs=[])
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Falha na sintese da resposta: {e}")
 
@@ -364,26 +447,7 @@ Nao retorne nada alem do JSON estruturado.
             print(f"[Hybrid] Falha ao recuperar documentos, prosseguindo com busca vazia: {e}")
             docs = []
 
-        for doc in docs:
-            content = doc.page_content
-            if isinstance(content, bytes):
-                content = content.decode("utf-8", errors="replace")
-            elif isinstance(content, str) and (content.startswith("b'") or content.startswith('b"')):
-                try:
-                    content = ast.literal_eval(content).decode("utf-8", errors="replace")
-                except Exception:
-                    pass
-
-            filename = doc.metadata.get("nome_arquivo", doc.metadata.get("source", "Desconhecido"))
-            if filename != "Desconhecido":
-                filename = os.path.basename(filename)
-
-            page = doc.metadata.get("pagina", doc.metadata.get("page", None))
-            if isinstance(page, str) and page.isdigit():
-                page = int(page)
-
-            sources.append(SourceItem(content=content, filename=filename, page=page))
-
+        sources = _fontes_dos_documentos(docs)
         context_str, sources = montar_contexto(docs, sources)
 
         pandas_res = run_tabular_query(question, history)
@@ -393,20 +457,109 @@ Nao retorne nada alem do JSON estruturado.
         # PRM-1: mesmo prompt fiduciário do fluxo SEMANTIC, adaptado para
         # cruzar o contexto documental (regra) com o resultado do Pandas (dado).
         system_content = get_hybrid_system_prompt(context_str, pandas_answer, pergunta=question)
-
-        messages = [SystemMessage(content=system_content)]
-        for msg in history:
-            if msg.role == "user":
-                messages.append(HumanMessage(content=msg.content))
-            elif msg.role == "ai":
-                messages.append(AIMessage(content=msg.content))
-        messages.append(HumanMessage(content=question))
+        messages = _mensagens(system_content, question, history)
 
         try:
             response = llm.invoke(messages)
             answer = response.content if hasattr(response, "content") else str(response)
-            return ChatResponse(answer=answer.strip(), sources=sources, logs=logs)
+            answer = answer.strip() + (_aviso_corte() if _foi_cortada(response) else "")
+            return ChatResponse(answer=answer, sources=sources, logs=logs)
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Falha na sintese hibrida da resposta: {e}")
 
 
+def _sse(tipo: str, **payload) -> str:
+    """Formata um evento Server-Sent Events (uma linha `data:` + linha vazia)."""
+    return "data: " + json.dumps({"type": tipo, **payload}, ensure_ascii=False) + "\n\n"
+
+
+@router.post("/chat/stream")
+def chat_stream(request: ChatRequest):
+    """
+    Mesma resposta de `/api/chat`, entregue em pedacos conforme o modelo gera.
+
+    Motivo: a rota sincrona leva de 30s a 2min e a tela nao tinha como mostrar
+    progresso -- o campo apenas travava, e o usuario nao sabia se o sistema
+    estava trabalhando ou travado. Aqui cada etapa lenta ANTES da geracao
+    (roteamento, reescrita da pergunta, busca no acervo, calculo tabular) vira
+    um evento `status`, e o texto do parecer vira uma sequencia de `token`.
+
+    O fluxo e o mesmo da rota sincrona por construcao: as duas chamam
+    `rotear_pergunta`, `get_condensed_question`, `retrieve_relevant_documents`,
+    `montar_contexto` e os mesmos prompts. A unica diferenca e `llm.stream` em
+    vez de `llm.invoke`. A rota TABULAR nao streama: o agente Pandas roda um
+    loop ReAct e so tem resposta no fim -- nesse caso sai um `token` unico, em
+    vez de fingir digitacao progressiva de um texto que ja estava pronto.
+    """
+    question = request.question
+    history = request.history or []
+
+    def eventos():
+        try:
+            llm = get_llm(temperature=0.0)
+
+            yield _sse("status", stage="roteando")
+            destination = rotear_pergunta(question, history, llm)
+            yield _sse("status", stage="roteado", destination=destination)
+
+            logs: List[str] = []
+            sources: List[SourceItem] = []
+
+            if destination == "TABULAR":
+                yield _sse("status", stage="calculando")
+                pandas_res = run_tabular_query(question, history)
+                yield _sse("token", text=pandas_res["answer"])
+                yield _sse("done", sources=[], logs=pandas_res["logs"])
+                return
+
+            yield _sse("status", stage="reescrevendo")
+            search_query = get_condensed_question(question, history, llm)
+            print(f"[Stream] Query de busca gerada: '{search_query}'")
+
+            yield _sse("status", stage="buscando")
+            try:
+                docs = retrieve_relevant_documents(search_query, filter_query=question)
+            except Exception as e:
+                if destination == "SEMANTIC":
+                    raise
+                print(f"[Stream] Falha ao recuperar documentos, prosseguindo com busca vazia: {e}")
+                docs = []
+
+            if not docs and destination == "SEMANTIC":
+                yield _sse("token", text="Nao encontrei informacoes relevantes nos documentos disponiveis.")
+                yield _sse("done", sources=[], logs=[])
+                return
+
+            sources = _fontes_dos_documentos(docs)
+            context_str, sources = montar_contexto(docs, sources)
+
+            if destination == "HYBRID":
+                yield _sse("status", stage="calculando")
+                pandas_res = run_tabular_query(question, history)
+                logs = pandas_res["logs"]
+                system_content = get_hybrid_system_prompt(context_str, pandas_res["answer"], pergunta=question)
+            else:
+                system_content = get_semantic_system_prompt(context_str, pergunta=question)
+
+            yield _sse("status", stage="gerando", fontes=len(sources))
+            cortada = False
+            for pedaco in llm.stream(_mensagens(system_content, question, history)):
+                texto = pedaco.content if hasattr(pedaco, "content") else str(pedaco)
+                if texto:
+                    yield _sse("token", text=texto)
+                cortada = cortada or _foi_cortada(pedaco)
+            if cortada:
+                yield _sse("token", text=_aviso_corte())
+
+            yield _sse("done", sources=[s.model_dump() for s in sources], logs=logs)
+        except Exception as e:
+            # Erro DEPOIS do cabecalho HTTP 200 nao pode virar status code: vira
+            # evento de erro, e a tela mostra em vez de ficar esperando para sempre.
+            print(f"[chat/stream] Falha: {e}")
+            yield _sse("error", detail=str(e))
+
+    return StreamingResponse(
+        eventos(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

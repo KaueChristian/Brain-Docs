@@ -1,15 +1,139 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/inter";
 
-:root {
-  font-family: 'Times New Roman', Times, serif;
+/* Fontes empacotadas no app (fontsource), nunca de CDN: a execução é 100%
+   local e a interface precisa abrir sem rede. */
+@import "@fontsource-variable/newsreader/opsz.css";
+@import "@fontsource-variable/newsreader/opsz-italic.css";
+@import "@fontsource-variable/public-sans";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+
+/*
+ * Identidade visual: papel contábil.
+ * O fundo tem o verde-acinzentado do papel de livro-razão, a tinta é um
+ * verde quase preto, e o verde-razão marca o que é do sistema (trilha,
+ * tickmarks, ações). O âmbar aparece só onde há achado de auditoria.
+ *
+ * Três vozes tipográficas, cada uma com um trabalho:
+ *   serif (Newsreader)  — o parecer e os títulos: é texto para ser lido;
+ *   sans  (Public Sans) — a interface: botões, listas, a pergunta do usuário;
+ *   mono  (IBM Plex)    — referências a conferir: arquivo, página, tempo.
+ */
+@theme {
+  --font-sans: "Public Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Newsreader Variable", Georgia, "Times New Roman", serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", monospace;
+
+  --color-papel: #f6f8f5;
+  --color-razao: #ecf0ea;
+  --color-razao-2: #e1e7df;
+  --color-tinta: #16201b;
+  --color-grafite: #5b6861;
+  --color-fio: #d5ddd4;
+
+  --color-theme: #0b6b4f;
+  --color-theme-forte: #07563f;
+  --color-theme-soft: #dcede4;
+  --color-subtle: var(--color-grafite);
+
+  /* Achado de auditoria (desvio material): única cor além do tema, e só onde
+     significa "olhe aqui", nunca como enfeite. */
+  --color-achado: #b45309;
+  --color-achado-soft: #fbeedb;
+  --color-erro: #b42318;
+  --color-erro-soft: #fcebe9;
+
+  --shadow-folha: 0 1px 0 rgb(22 32 27 / 0.04), 0 8px 24px -12px rgb(22 32 27 / 0.18);
+  --ease-saida: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  /* Cursor de digitação: piscar de terminal (troca seca, 1,06s), não o
+     esmaecer lento de 2s do animate-pulse. */
+  --animate-cursor: cursor 1.06s steps(1, end) infinite;
+
+  @keyframes cursor {
+    0%, 50% { opacity: 1; }
+    50.01%, 100% { opacity: 0; }
+  }
+
+  /* Balão de explicação: entrada curta, só para dar origem ao movimento. */
+  --animate-tooltip: tooltip 120ms ease-out;
+
+  @keyframes tooltip {
+    from { opacity: 0; transform: var(--tw-transform, translateY(0)) scale(0.97); }
+  }
+
+  /* Entrada de mensagem, item de lista e cartão: sobe 6px e aparece. */
+  --animate-surgir: surgir 340ms var(--ease-saida) both;
+
+  @keyframes surgir {
+    from { opacity: 0; transform: translateY(6px); }
+  }
+
+  /* Tickmark da trilha: o traço é desenhado como caneta sobre papel. */
+  --animate-tick: tick 420ms var(--ease-saida) both;
+
+  @keyframes tick {
+    from { stroke-dashoffset: 22; }
+    to { stroke-dashoffset: 0; }
+  }
+
+  /* Brilho que percorre o texto da etapa em andamento. */
+  --animate-varredura: varredura 2.2s linear infinite;
+
+  @keyframes varredura {
+    from { background-position: 100% 0; }
+    to { background-position: -100% 0; }
+  }
+
+  /* Anel que gira em volta do botão de parar enquanto o parecer é redigido. */
+  --animate-giro: giro 1.4s linear infinite;
+
+  @keyframes giro {
+    to { transform: rotate(1turn); }
+  }
+
+  /* Barra indeterminada da importação de documento. */
+  --animate-indeterminado: indeterminado 1.3s var(--ease-saida) infinite;
+
+  @keyframes indeterminado {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(250%); }
+  }
+
+  /* Ponto de status: onda que se expande e some. */
+  --animate-onda: onda 2.4s ease-out infinite;
+
+  @keyframes onda {
+    0% { transform: scale(1); opacity: 0.55; }
+    70%, 100% { transform: scale(2.6); opacity: 0; }
+  }
 }
 
-@theme {
-  --color-theme: var(--color-emerald-700);
-  --color-subtle: var(--color-neutral-500);
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-papel);
+  color: var(--color-tinta);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--color-theme) 22%, transparent);
+}
+
+/* Barra de rolagem discreta, no tom do papel. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-fio) transparent;
 }
 
 @utility text-subtle {
@@ -19,6 +143,57 @@
 @utility text-details {
   font-family: var(--font-mono);
   text-transform: uppercase;
-  font-size: .7rem;
+  letter-spacing: 0.08em;
+  font-size: 0.66rem;
   color: var(--color-subtle);
+}
+
+/* Texto da etapa em andamento: tinta com um brilho varrendo da direita para a
+   esquerda, o mesmo recurso que outros assistentes usam para "pensando". */
+@utility texto-varredura {
+  background-image: linear-gradient(
+    90deg,
+    var(--color-grafite) 0%,
+    var(--color-grafite) 40%,
+    var(--color-tinta) 50%,
+    var(--color-grafite) 60%,
+    var(--color-grafite) 100%
+  );
+  background-size: 200% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: var(--animate-varredura);
+}
+
+/* Linhas-fantasma do parecer que ainda não começou a ser escrito. */
+@utility linha-fantasma {
+  background-image: linear-gradient(
+    90deg,
+    var(--color-razao) 0%,
+    var(--color-razao-2) 50%,
+    var(--color-razao) 100%
+  );
+  background-size: 200% 100%;
+  animation: var(--animate-varredura);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .animate-cursor {
+    animation: none;
+  }
+
+  .texto-varredura {
+    color: var(--color-grafite);
+    background: none;
+  }
 }

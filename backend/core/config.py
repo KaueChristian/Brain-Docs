@@ -7,7 +7,12 @@ load_dotenv()
 class Settings:
     """Configurações centrais do sistema focadas em Ollama Local."""
     OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    OLLAMA_LLM_MODEL = os.getenv("OLLAMA_LLM_MODEL", "llama3")
+    # qwen2.5:7b desde 24/09/2026 (antes llama3.1:8b). Escolhido por comparacao
+    # medida no pipeline real, nao por reputacao: 36/39 acertos contra 27/39 do
+    # llama3.1 no gabarito do corpus sintetico, sem o laco de repeticao do
+    # llama, e cabe melhor na GPU (cache de contexto 2,3x menor) -- ver §7 do
+    # PROJECT_CONTEXT e `tools/comparar_modelos.py`.
+    OLLAMA_LLM_MODEL = os.getenv("OLLAMA_LLM_MODEL", "qwen2.5:7b")
     OLLAMA_EMBEDDING_MODEL = os.getenv("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text")
     # A janela precisa comportar o que o proprio PDR entrega: k documentos-pai
     # de ate PARENT_CHUNK_SIZE tokens. Com pais de ~217 tokens (o tamanho fora
@@ -18,9 +23,25 @@ class Settings:
     # entrou inteiro e a resposta saiu correta e com as 4 secoes.
     OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "16384"))
 
+    # Teto de tokens gerados por chamada. Sem ele, o llama3.1 entrou em laco de
+    # repeticao reproduzivel (repetia "Desvios Materiais / Relacao de
+    # Evidencias" sem parar) e uma resposta durou 28 min ate o cliente
+    # desconectar. Nenhuma resposta legitima de nenhum modelo testado passou de
+    # 400 tokens; 1.536 da ~4x de folga para pareceres longos. Quando o teto e
+    # atingido, a resposta sai com um aviso explicito (`routes.AVISO_CORTE`),
+    # nunca cortada em silencio.
+    OLLAMA_NUM_PREDICT = int(os.getenv("OLLAMA_NUM_PREDICT", "1536"))
+
     # Reserva da janela para instrucoes do prompt, historico e a resposta. O
     # que sobra e o teto do contexto documental (ver `montar_contexto`).
-    CONTEXT_TOKEN_RESERVE = int(os.getenv("CONTEXT_TOKEN_RESERVE", "3000"))
+    # 3.000 -> 4.000 na troca para o qwen2.5 (24/09/2026): o orcamento e
+    # contado em cl100k, e o qwen tokeniza digito a digito -- medido com
+    # `tools/calibrate_tokenizer.py`, o proxy subestima o qwen em ate ~18% em
+    # texto com valores monetarios. Com 3.000 e o teto de resposta
+    # (OLLAMA_NUM_PREDICT=1.536), o pior prompt medido (14.375 tokens reais)
+    # deixava so ~470 tokens de folga; com 4.000 a folga cobre ~11% de vies
+    # sobre o contexto documental inteiro sem cair no corte silencioso da janela.
+    CONTEXT_TOKEN_RESERVE = int(os.getenv("CONTEXT_TOKEN_RESERVE", "4000"))
 
     DATA_DIR = os.getenv("DATA_DIR", "../data/raw_pdfs")
     CHROMA_PERSIST_DIR = os.getenv("CHROMA_PERSIST_DIR", "../data/chromadb_store")

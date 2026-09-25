@@ -174,15 +174,26 @@ def construir_documentos_pai(
 
     for chunk in chunks:
         marcadas = [int(m.group(2)) for m in RE_PAGE_HEADER.finditer(chunk)]
+        comeca_no_meio = not RE_PAGE_HEADER.match(chunk.lstrip())
+        pagina_de_entrada = pagina_corrente
         if marcadas:
             cobertas = set(marcadas)
             # Chunk que comeca antes do primeiro marcador herda a pagina em
             # que o chunk anterior parou.
-            if not chunk.lstrip().startswith("---"):
+            if comeca_no_meio:
                 cobertas.add(pagina_corrente)
             pagina_corrente = marcadas[-1]
         else:
             cobertas = {pagina_corrente}
+
+        # BUG-CHK-4: o metadado ja herdava a pagina de entrada, mas o TEXTO
+        # nao. Um pai cortado no meio da pagina 4 comecava direto no conteudo,
+        # sem marcador; o modelo so via "Pagina: 5" e "Pagina: 6" e respondia
+        # que a pagina 4 nao estava no contexto -- enquanto a API a devolvia
+        # como fonte. O marcador reemitido faz o texto dizer o mesmo que o
+        # metadado.
+        if comeca_no_meio:
+            chunk = f"{page_header(nome_arquivo, pagina_de_entrada)}\n{chunk.lstrip()}"
 
         paginas_cobertas = sorted(cobertas)
         origens = {origem_por_pagina.get(n, "nativo") for n in paginas_cobertas}

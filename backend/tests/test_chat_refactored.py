@@ -26,7 +26,15 @@ def mock_pandas_calc():
     with patch("api.routes.run_tabular_query") as mock:
         yield mock
 
-def test_chat_tabular_route(mock_llm, mock_pandas_calc):
+@pytest.fixture
+def planilha_carregada():
+    # Sem planilha, o CTX-4 reclassifica TABULAR -> SEMANTIC (correto). Este
+    # teste só passava porque o `test.csv` do test_ingestion ficava gravado na
+    # pasta real de dados; a pré-condição agora é declarada, não herdada do disco.
+    with patch("api.routes.get_all_dataframes", return_value=[MagicMock()]):
+        yield
+
+def test_chat_tabular_route(mock_llm, mock_pandas_calc, planilha_carregada):
     mock_decision = MagicMock()
     mock_decision.destination = "TABULAR"
     mock_decision.reasoning = "Test tabular query"

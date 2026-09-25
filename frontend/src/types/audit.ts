@@ -1,6 +1,31 @@
+import type { ChatStage } from "@/services/apiService";
+
+/** Uma etapa concluída da consulta, como ficou registrada junto do parecer. */
+export interface EtapaRegistrada {
+  etapa: ChatStage;
+  ms: number;
+  detalhe?: string;
+}
+
+/**
+ * Trecho que entrou no contexto do modelo. Só arquivo e página: o conteúdo do
+ * documento-pai tem milhares de caracteres e já está no índice — duplicá-lo em
+ * cada `cont.json` só incharia o histórico.
+ */
+export interface FonteConsultada {
+  arquivo: string;
+  pagina?: number | string | null;
+}
+
 export interface AuditMessage {
-  role: "ai" | "user" | "error";
+  /** `aviso` é nota local da tela (ex.: consulta interrompida): nunca é
+   *  gravado nem enviado ao backend como histórico. */
+  role: "ai" | "user" | "error" | "aviso";
   content: string;
+  /** Trilha da consulta que produziu este parecer (só em `ai`). */
+  trilha?: EtapaRegistrada[];
+  /** Trechos entregues ao modelo como contexto (só em `ai`). */
+  fontes?: FonteConsultada[];
 }
 
 export interface AuditMeta {

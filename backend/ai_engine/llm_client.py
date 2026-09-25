@@ -5,12 +5,13 @@ from core.config import settings
 
 
 def get_llm(temperature: float = 0.0) -> ChatOllama:
-    """Instancia o modelo LLM do Ollama (Llama 3)."""
+    """Instancia o LLM local do Ollama (`settings.OLLAMA_LLM_MODEL`, qwen2.5:7b)."""
     return ChatOllama(
         base_url=settings.OLLAMA_BASE_URL,
         model=settings.OLLAMA_LLM_MODEL,
         temperature=temperature,
-        num_ctx=settings.OLLAMA_NUM_CTX
+        num_ctx=settings.OLLAMA_NUM_CTX,
+        num_predict=settings.OLLAMA_NUM_PREDICT,
     )
 
 

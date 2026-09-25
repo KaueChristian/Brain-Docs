@@ -94,6 +94,29 @@ def test_toda_pagina_com_texto_permanece_referenciada_no_indice():
     assert marcadas == set(range(1, 41))
 
 
+def test_pai_cortado_no_meio_da_pagina_carrega_o_marcador_dela():
+    """
+    BUG-CHK-4: toda pagina que o metadado atribui a um pai precisa estar
+    marcada no TEXTO desse pai. Senao o sistema cita uma pagina que o modelo
+    nao consegue enxergar no contexto.
+    """
+    docs = construir_documentos_pai(paginas_sinteticas(40), "contrato.pdf")
+
+    continuacoes = 0
+    for anterior, atual in zip(docs, docs[1:]):
+        no_texto = [int(m.group(2)) for m in RE_PAGE_HEADER.finditer(atual.page_content)]
+        no_metadado = [int(p) for p in atual.metadata["paginas"].split(",")]
+        print(f"\n  paginas={atual.metadata['paginas']} | marcadores={no_texto}")
+
+        assert RE_PAGE_HEADER.match(atual.page_content), "pai não começa com marcador de página"
+        assert set(no_texto) == set(no_metadado)
+        if no_texto[0] == int(anterior.metadata["pagina_final"]):
+            continuacoes += 1
+
+    # Garante que a fixture de fato exercita o corte no meio de uma pagina.
+    assert continuacoes > 0, "fixture inválida: nenhum pai começou no meio de uma página"
+
+
 # --- CHK-2 -----------------------------------------------------------------
 
 def test_corte_ocorre_em_fronteira_normativa():

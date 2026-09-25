@@ -79,9 +79,13 @@ O projeto roda **nativamente** (sem Docker) — mais simples para desenvolviment
 **https://ollama.com/download/windows**
 
 ```bash
-ollama pull llama3.1
+ollama pull qwen2.5:7b
 ollama pull nomic-embed-text
 ```
+
+> O LLM padrão é o **qwen2.5:7b** desde 24/09/2026 (antes era o llama3.1:8b). A troca foi decidida por comparação medida no pipeline real — mais acertos e mais rápido na mesma GPU. Para repetir a comparação com outro modelo: `python -m tools.comparar_modelos <modelo>` (ver `backend/tools/comparar_modelos.py`).
+>
+> Em GPU de 8 GB, ligue no Ollama o flash attention e o cache de contexto em 8 bits — medido: geração 1,8× mais rápida, sem mudar código. Rode `setx OLLAMA_FLASH_ATTENTION 1` e `setx OLLAMA_KV_CACHE_TYPE q8_0` e reinicie o Ollama.
 
 > Havia uma opção via Docker Compose; foi arquivada em `docker-archive/` (ver `docker-archive/README.md`) por não valer a pena no estágio atual do projeto — deploy web não é objetivo de curto prazo, e o Ollama já rodava fora do container mesmo.
 
@@ -98,8 +102,12 @@ ollama pull nomic-embed-text
    OLLAMA_BASE_URL=http://localhost:11434
 
    # Modelos a serem utilizados
-   OLLAMA_LLM_MODEL=llama3.1
+   OLLAMA_LLM_MODEL=qwen2.5:7b
    OLLAMA_EMBEDDING_MODEL=nomic-embed-text
+
+   # Janela de contexto e teto de tokens por resposta (padrões)
+   # OLLAMA_NUM_CTX=16384
+   # OLLAMA_NUM_PREDICT=1536
 
    # Banco de dados local (SQLite, sem servidor) — só precisa mudar se quiser outro caminho
    # DATABASE_URL=sqlite:///../data/braindocs.db
