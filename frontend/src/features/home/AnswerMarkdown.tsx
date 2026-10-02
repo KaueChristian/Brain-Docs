@@ -1,7 +1,9 @@
 import { Children, isValidElement, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Tooltip } from "@/components/ui/tooltip";
+import { cn } from "cn";
+import { Separator } from "@/components/ui/separator";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 /**
  * O parecer chega em markdown, com as 4 seções que o prompt fiduciário exige
@@ -51,6 +53,40 @@ const ESTADOS: Record<string, string> = {
 
 const normalizar = (texto: string) => texto.trim().toLowerCase().replace(/[:.]$/, "");
 
+/**
+ * Explicação sob demanda para um termo do parecer. O gatilho é um `<span>`
+ * inline (ele vive dentro do texto, não é um botão) com `tabIndex`, para que a
+ * explicação — a única pista do peso probatório de cada bloco — também seja
+ * alcançável por teclado.
+ */
+const Explicacao = ({
+  content,
+  className,
+  children,
+}: {
+  content: ReactNode;
+  className?: string;
+  children: ReactNode;
+}) => (
+  <Tooltip>
+    <TooltipTrigger
+      delay={500}
+      render={
+        <span
+          tabIndex={0}
+          className={cn(
+            "cursor-help rounded-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+            className,
+          )}
+        />
+      }
+    >
+      {children}
+    </TooltipTrigger>
+    <TooltipContent className="max-w-80 text-[13px] leading-snug">{content}</TooltipContent>
+  </Tooltip>
+);
+
 const RE_REALCE = new RegExp(
   `(${CARET_SENTINEL})` +
     "|(EVID[ÊE]NCIA DIRETA|APROXIMA[ÇC][ÃA]O FUNDAMENTADA|ABSTEN[ÇC][ÃA]O)" +
@@ -74,11 +110,11 @@ const realcarTermos = (node: ReactNode): ReactNode =>
         const estado = ESTADOS[normalizar(parte)];
         if (estado) {
           return (
-            <Tooltip key={i} content={estado}>
-              <span className="font-mono text-[0.7em] font-medium uppercase tracking-wide text-theme bg-theme-soft rounded-[4px] px-1.5 py-0.5 underline decoration-dotted decoration-theme/40 underline-offset-2">
+            <Explicacao key={i} content={estado}>
+              <span className="rounded-sm bg-primary/10 px-1.5 py-0.5 font-mono text-[0.66em] font-medium uppercase tracking-[0.1em] text-primary underline decoration-primary/40 decoration-dotted underline-offset-2">
                 {parte}
               </span>
-            </Tooltip>
+            </Explicacao>
           );
         }
 
@@ -86,7 +122,7 @@ const realcarTermos = (node: ReactNode): ReactNode =>
           return (
             <span
               key={i}
-              className="font-mono text-[0.8em] text-tinta bg-razao rounded-[4px] px-1 py-px [box-decoration-break:clone]"
+              className="rounded-sm bg-muted px-1 py-px font-mono text-[0.78em] text-foreground [box-decoration-break:clone]"
             >
               {parte}
             </span>
@@ -104,7 +140,7 @@ const realcarTermos = (node: ReactNode): ReactNode =>
 const Caret = () => (
   <span
     aria-hidden
-    className="inline-block w-[7px] h-[1em] ml-0.5 -mb-[0.12em] rounded-[1px] bg-theme align-baseline animate-cursor"
+    className="ml-0.5 -mb-[0.12em] inline-block h-[1em] w-[7px] rounded-[1px] bg-primary align-baseline animate-cursor"
   />
 );
 
@@ -129,32 +165,29 @@ const textoDe = (children: ReactNode): string =>
     )
     .join("");
 
-/** Etiqueta de seção: fio, rótulo em versalete e a explicação sob o cursor. */
+/** Etiqueta de seção: rótulo mono, fio e a explicação sob o cursor. */
 const EtiquetaSecao = ({ children }: { children?: ReactNode }) => {
   const { texto: rotulo, temCaret } = separarCaret(textoDe(children));
   const secao = SECOES[normalizar(rotulo)];
 
   const etiqueta = (
     <span
-      className={`font-mono text-[0.68rem] font-medium uppercase tracking-[0.14em] ${
-        secao?.achado ? "text-achado" : "text-theme"
-      } ${secao ? "underline decoration-dotted decoration-from-font underline-offset-4" : ""}`}
+      className={cn(
+        "rotulo font-medium tracking-[0.16em]",
+        secao?.achado ? "text-achado" : "text-primary",
+        secao && "underline decoration-dotted decoration-from-font underline-offset-4",
+      )}
     >
       {rotulo}
     </span>
   );
 
   return (
-    <h2 className="flex items-center gap-2.5 mt-6 mb-2 first:mt-0 font-sans animate-surgir">
-      {secao?.achado && (
-        <span aria-hidden className="size-1.5 rounded-full bg-achado" />
-      )}
-      {secao ? <Tooltip content={secao.explicacao}>{etiqueta}</Tooltip> : etiqueta}
+    <h2 className="mt-6 mb-2 flex items-center gap-3 first:mt-0 animate-surgir">
+      {secao?.achado && <span aria-hidden className="size-1.5 rounded-full bg-achado" />}
+      {secao ? <Explicacao content={secao.explicacao}>{etiqueta}</Explicacao> : etiqueta}
       {temCaret && <Caret />}
-      <span
-        className={`flex-1 h-px ${secao?.achado ? "bg-achado/30" : "bg-fio"}`}
-        aria-hidden
-      />
+      <Separator render={<span />} className={cn("flex-1", secao?.achado && "bg-achado/30")} />
     </h2>
   );
 };
@@ -168,68 +201,64 @@ const COMPONENTES: Components = {
   h1: EtiquetaSecao,
   h2: EtiquetaSecao,
   h3: EtiquetaSecao,
-  p: ({ children }) => <p className="my-2">{realcarTermos(children)}</p>,
+  p: ({ children }) => <p className="my-3">{realcarTermos(children)}</p>,
   // O fio à esquerda marca a citação (lista não ordenada); a lista
   // numerada já tem o número como marcador e dispensa o fio. O estilo fica
   // no elemento pai porque o `li` não sabe em qual lista está.
   ul: ({ children }) => (
-    <ul className="my-2 flex flex-col gap-1.5 [&>li]:pl-3.5 [&>li]:border-l-2 [&>li]:border-fio">
+    <ul className="my-3 flex flex-col gap-2 [&>li]:border-l-2 [&>li]:border-border [&>li]:pl-3.5">
       {children}
     </ul>
   ),
   ol: ({ children }) => (
-    <ol className="my-2 flex flex-col gap-1.5 list-decimal pl-6 marker:font-mono marker:text-xs marker:text-grafite">
+    <ol className="my-3 flex list-decimal flex-col gap-2 pl-6 marker:font-mono marker:text-xs marker:text-muted-foreground">
       {children}
     </ol>
   ),
   li: ({ children }) => <li>{realcarTermos(children)}</li>,
-  strong: ({ children }) => (
-    <strong className="font-semibold">{realcarTermos(children)}</strong>
-  ),
+  strong: ({ children }) => <strong className="font-semibold">{realcarTermos(children)}</strong>,
   em: ({ children }) => <em className="italic">{realcarTermos(children)}</em>,
   code: ({ children }) => {
     const { texto, temCaret } = separarCaret(textoDe(children));
     return (
       <>
-        <code className="font-mono text-[0.8em] bg-razao rounded-[4px] px-1 py-px">
-          {texto}
-        </code>
+        <code className="rounded-sm bg-muted px-1 py-px font-mono text-[0.8em]">{texto}</code>
         {temCaret && <Caret />}
       </>
     );
   },
   blockquote: ({ children }) => (
-    <blockquote className="border-l-2 border-theme/40 pl-3.5 my-2.5 text-tinta/80 italic">
+    <blockquote className="my-3 border-l-2 border-primary/40 pl-3.5 text-foreground/80 italic">
       {children}
     </blockquote>
   ),
+  // Tabela como no papel de trabalho: cabeçalho em rótulo mono sobre um fio
+  // mais forte, linhas separadas por fios finos, sem moldura em volta.
   table: ({ children }) => (
-    <div className="my-3 overflow-x-auto rounded-lg border border-fio">
-      <table className="w-full font-sans text-[0.82rem] border-collapse">{children}</table>
+    <div className="my-4 overflow-x-auto">
+      <table className="w-full border-collapse text-[0.94em]">{children}</table>
     </div>
   ),
   th: ({ children }) => (
-    <th className="border-b border-fio px-2.5 py-1.5 bg-razao text-left font-mono text-[0.68rem] font-medium uppercase tracking-wide">
+    <th className="rotulo border-b border-foreground/25 pr-4 pb-2 text-left align-bottom font-medium tracking-[0.14em] text-muted-foreground last:pr-0">
       {children}
     </th>
   ),
   td: ({ children }) => (
-    <td className="border-b border-fio/70 px-2.5 py-1.5 align-top">
-      {realcarTermos(children)}
-    </td>
+    <td className="border-b border-border/70 py-3 pr-4 align-top last:pr-0">{realcarTermos(children)}</td>
   ),
-  hr: () => <hr className="my-4 border-fio" />,
+  hr: () => <hr className="my-5 border-border" />,
   a: ({ children }) => <span className="underline">{children}</span>,
 };
 
 const PLUGINS = [remarkGfm];
 
 /**
- * O parecer em serif de leitura (Newsreader): é texto para ser lido com
- * atenção, não interface. Etiquetas, arquivos e páginas ficam em mono.
+ * O parecer em serif de leitura (Lora): é texto para ser lido com atenção, não
+ * interface. Etiquetas, arquivos e páginas ficam em mono.
  */
 export const AnswerMarkdown = ({ content }: { content: string }) => (
-  <div className="font-serif text-[16.5px] leading-[1.7] text-tinta [font-optical-sizing:auto]">
+  <div className="text-base leading-[1.6] text-pretty text-foreground [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
     <Markdown remarkPlugins={PLUGINS} components={COMPONENTES}>
       {content}
     </Markdown>

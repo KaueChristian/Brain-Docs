@@ -45,7 +45,7 @@ Parsers responsáveis por preparar os documentos para vetorização no ChromaDB:
 
 - `frontend/electron/`: Arquivos de geração do código responsável por executar o app com Electron.
 - `frontend/src/`: Código fonte da aplicação.
-- `frontend/src/components`: Componentes de UI reutilizáveis.
+- `frontend/src/components`: Componentes de UI reutilizáveis. `components/ui/` guarda os componentes do **shadcn** (estilo `base-vega`, sobre o Base UI); o que não é shadcn (ex.: `Marca.tsx`) fica fora dessa pasta.
 - `frontend/src/context`: Contextos, Providers e Hooks de informações globais.
 - `frontend/src/features`: Seções de UI separadas para legibilidade.
 - `frontend/src/layouts`: Layouts de UI.
@@ -57,6 +57,13 @@ Parsers responsáveis por preparar os documentos para vetorização no ChromaDB:
 - `frontend/vite.config.ts`: Configurações gerais do Vite
 - `frontend/vite.electron.config.ts`: Configurações para comunicação e geração de arquivos entre Vite e Electron.
 - `frontend/vite.preload.config.ts`: Configurações para integração de "preload.cjs".
+
+#### Tema e componentes (shadcn)
+
+- **O tema é o bloco `:root` de `frontend/src/App.css`**, no vocabulário do shadcn (`--background`, `--primary`, `--border`, `--muted-foreground`...). A identidade visual muda os *valores* desses tokens; nunca crie nomes de cor paralelos, porque componentes gerados pelo CLI só entendem os nomes do shadcn. A única cor extra é `--achado` (âmbar, só para desvio material), declarada do mesmo jeito.
+- **Para adicionar um componente:** `cd frontend && npx shadcn@latest add <nome>`. O CLI atual importa o `cn` do pacote `cn` (já é dependência do projeto), então nada precisa ser ajustado depois.
+- **Fontes** (Cormorant Garamond, Lora, JetBrains Mono) vêm empacotadas pelo `@fontsource`, nunca de CDN: o app precisa abrir sem rede.
+- A interface é só clara (não há bloco `.dark`).
 
 ---
 

@@ -1,78 +1,169 @@
-import { useState } from "react";
-import { AlertTriangle, Check, Copy, FileText } from "lucide-react";
-import { Marca } from "@/components/ui/marca";
+import { useRef, useState, type ReactNode } from "react";
+import { AlertTriangle, Check, Copy } from "lucide-react";
+import { cn } from "cn";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardFooter } from "@/components/ui/card";
+import { Collapsible } from "@/components/ui/collapsible";
+import { Separator } from "@/components/ui/separator";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useTextoSuave } from "@/hooks/useTextoSuave";
 import type { AuditMessage, FonteConsultada } from "@/types/audit";
 import { AnswerMarkdown, CARET_SENTINEL } from "./AnswerMarkdown";
-import { TrilhaResumo, TrilhaViva } from "./TrilhaAuditoria";
+import { TrilhaGatilho, TrilhaPainel, TrilhaViva } from "./TrilhaAuditoria";
 import type { EtapaViva } from "./trilha";
 
-export const MensagemUsuario = ({ content }: { content: string }) => (
-  <div className="flex justify-end animate-surgir">
+/** Largura máxima das respostas e dos balões, em relação à coluna da conversa. */
+const LARGURA_RESPOSTA = "max-w-[82%]";
+const LARGURA_BALAO = "max-w-[62%]";
+
+/** Quem fala vem sempre escrito, em rótulo mono, acima do que foi dito. */
+const Autor = ({ className, children }: { className?: string; children: ReactNode }) => (
+  <span className={cn("rotulo font-medium tracking-[0.12em]", className)}>{children}</span>
+);
+
+export const MensagemUsuario = ({ content, usuario }: { content: string; usuario: string }) => (
+  <div className="flex flex-col items-end gap-2 animate-surgir">
+    <Autor className="text-muted-foreground">{usuario}</Autor>
     <p
-      className="
-        max-w-[82%] rounded-2xl rounded-br-md bg-razao-2 px-4 py-2.5
-        text-[15px] leading-relaxed whitespace-pre-wrap break-words
-      "
+      className={cn(
+        LARGURA_BALAO,
+        "rounded-lg border bg-secondary px-5 py-[13px] text-base leading-[1.6] text-pretty whitespace-pre-wrap break-words",
+      )}
     >
       {content}
     </p>
   </div>
 );
 
-/** Moldura das respostas do sistema: a marca à esquerda, o conteúdo ao lado. */
+/**
+ * Cartão do parecer: papel quente com a régua verde à esquerda, que é traçada
+ * de cima para baixo quando o parecer aparece. `animar` é falso quando ele só
+ * está assumindo o lugar do parecer que acabou de ser escrito na mesma posição:
+ * repetir a entrada apareceria como um tranco no fim do streaming.
+ */
+const CartaoParecer = ({
+  animar = true,
+  className,
+  children,
+}: {
+  animar?: boolean;
+  className?: string;
+  children: ReactNode;
+}) => (
+  <Card className={cn("relative gap-0 py-0", className)}>
+    <span
+      aria-hidden
+      className={cn(
+        "absolute -top-px -bottom-px -left-px w-0.5 origin-top rounded-l-lg bg-primary",
+        animar && "animate-regua",
+      )}
+    />
+    {children}
+  </Card>
+);
+
+const RodapeCartao = ({ children }: { children: ReactNode }) => (
+  <CardFooter className="flex-col items-stretch border-t px-[22px] pt-[15px] pb-[18px]">{children}</CardFooter>
+);
+
+/** Moldura das respostas do sistema: o autor em cima, o conteúdo logo abaixo. */
 const Resposta = ({
+  acoes,
+  animar = true,
+  className,
   children,
   ...props
-}: React.ComponentProps<"article">) => (
-  <article className="group/resposta flex gap-4 animate-surgir" {...props}>
-    <Marca className="size-7 rounded-[9px] mt-0.5" />
-    <div className="flex-1 min-w-0 flex flex-col gap-3">{children}</div>
+}: Omit<React.ComponentProps<"article">, "title"> & { acoes?: ReactNode; animar?: boolean }) => (
+  <article
+    className={cn("group/resposta flex flex-col gap-2", LARGURA_RESPOSTA, animar && "animate-surgir", className)}
+    {...props}
+  >
+    <div className="relative flex h-3.5 items-center">
+      <Autor className="text-primary">brain_docs_ai</Autor>
+      {acoes && <div className="absolute top-1/2 right-0 -translate-y-1/2">{acoes}</div>}
+    </div>
+    {children}
   </article>
 );
 
 export const MensagemParecer = ({
   mensagem,
   ultima,
+  semEntrada = false,
 }: {
   mensagem: AuditMessage;
   ultima: boolean;
-}) => (
-  <Resposta>
-    {mensagem.trilha && mensagem.trilha.length > 0 && <TrilhaResumo trilha={mensagem.trilha} />}
-    <AnswerMarkdown content={mensagem.content} />
-    {mensagem.fontes && mensagem.fontes.length > 0 && (
-      <FontesConsultadas fontes={mensagem.fontes} />
-    )}
-    <AcoesParecer texto={mensagem.content} fixas={ultima} />
-  </Resposta>
-);
+  /** Veio de uma resposta que já estava na tela: assume o lugar sem animar. */
+  semEntrada?: boolean;
+}) => {
+  const temFontes = !!mensagem.fontes && mensagem.fontes.length > 0;
+  const temTrilha = !!mensagem.trilha && mensagem.trilha.length > 0;
+  const painelRef = useRef<HTMLDivElement>(null);
+
+  // A lista abre para baixo, possivelmente além da vista: ao fim da transição
+  // (300ms), leva-a para dentro.
+  const aoAbrirTrilha = (aberto: boolean) => {
+    if (!aberto) return;
+    window.setTimeout(
+      () => painelRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }),
+      330,
+    );
+  };
+
+  return (
+    <Resposta animar={!semEntrada} acoes={<AcoesParecer texto={mensagem.content} fixas={ultima} />}>
+      <CartaoParecer animar={!semEntrada}>
+        <CardContent className={cn("block px-[22px] pt-[18px]", temFontes || temTrilha ? "pb-3.5" : "pb-[18px]")}>
+          <AnswerMarkdown content={mensagem.content} />
+        </CardContent>
+        {(temFontes || temTrilha) && (
+          <RodapeCartao>
+            <Collapsible onOpenChange={aoAbrirTrilha}>
+              <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+                {temFontes && <FontesConsultadas fontes={mensagem.fontes!} />}
+                {temTrilha && <TrilhaGatilho trilha={mensagem.trilha!} compacto={temFontes} />}
+              </div>
+              {temTrilha && <TrilhaPainel ref={painelRef} trilha={mensagem.trilha!} />}
+            </Collapsible>
+          </RodapeCartao>
+        )}
+      </CartaoParecer>
+    </Resposta>
+  );
+};
 
 export const MensagemErro = ({ content }: { content: string }) => (
   <div
     role="alert"
-    className="ml-11 flex gap-3 rounded-xl border border-erro/20 bg-erro-soft px-4 py-3 animate-surgir"
+    className="flex max-w-[82%] gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-5 py-4 animate-surgir"
   >
-    <AlertTriangle className="size-4 shrink-0 text-erro mt-0.5" />
-    <div className="min-w-0 text-sm">
-      <p className="font-medium text-erro">Não foi possível emitir o parecer</p>
-      <p className="mt-0.5 text-tinta/80 break-words">{content}</p>
+    <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" />
+    <div className="min-w-0 text-[15px] leading-snug">
+      <p className="font-semibold text-destructive">Não foi possível emitir o parecer</p>
+      <p className="mt-1 break-words text-foreground/80">{content}</p>
     </div>
   </div>
 );
 
+/** Nota local da tela, entre fios — a mesma forma do "auditoria criada em". */
+export const NotaDeSessao = ({ children }: { children: ReactNode }) => (
+  <div className="rotulo flex items-center gap-4 tracking-[0.16em] text-muted-foreground/90 animate-surgir">
+    <Separator className="flex-1" />
+    <p>{children}</p>
+    <Separator className="flex-1" />
+  </div>
+);
+
 export const MensagemAviso = ({ content }: { content: string }) => (
-  <p className="flex items-center gap-3 text-details animate-surgir">
-    <span aria-hidden className="h-px flex-1 bg-fio" />
-    {content}
-    <span aria-hidden className="h-px flex-1 bg-fio" />
-  </p>
+  <NotaDeSessao>{content}</NotaDeSessao>
 );
 
 /**
- * Resposta sendo produzida: a trilha ao vivo e, a partir do primeiro pedaço,
- * o parecer escrito com cursor. Entre o início da redação e o primeiro pedaço
- * (o modelo ainda lendo o contexto), linhas-fantasma ocupam o lugar do texto.
+ * Resposta sendo produzida. É um cartão só do começo ao fim: enquanto o modelo
+ * lê o contexto ele é um tracejado com a trilha ao vivo dentro; quando o
+ * primeiro pedaço do parecer chega, o mesmo elemento ganha o papel, a sombra e
+ * a régua verde — o fundo e a borda mudam por transição, sem trocar de nó.
  */
 export const RespostaEmConstrucao = ({
   trilha,
@@ -82,36 +173,47 @@ export const RespostaEmConstrucao = ({
   texto: string;
 }) => {
   const visivel = useTextoSuave(texto);
-  const redigindo = trilha[trilha.length - 1]?.etapa === "gerando";
+  const escrevendo = !!texto;
 
   return (
     <Resposta aria-live="polite" aria-busy="true">
-      <TrilhaViva trilha={trilha} compacta={!!texto} />
-      {texto ? (
-        <AnswerMarkdown content={visivel + CARET_SENTINEL} />
-      ) : (
-        redigindo && <LinhasFantasma />
-      )}
+      <div
+        className={cn(
+          "relative rounded-lg border transition-[background-color,border-color,box-shadow] duration-500 ease-saida",
+          escrevendo ? "border-border bg-card shadow-sm" : "border-dashed border-input bg-transparent",
+        )}
+      >
+        {escrevendo && (
+          <span
+            aria-hidden
+            className="absolute -top-px -bottom-px -left-px w-0.5 origin-top rounded-l-lg bg-primary animate-regua"
+          />
+        )}
+
+        {escrevendo ? (
+          <>
+            <div className="px-[22px] pt-[18px] pb-3.5">
+              <AnswerMarkdown content={visivel + CARET_SENTINEL} />
+            </div>
+            <div className="border-t px-[22px] pt-[15px] pb-[18px] animate-aparecer">
+              <TrilhaViva trilha={trilha} compacta />
+            </div>
+          </>
+        ) : (
+          <div className="px-5 py-4">
+            <TrilhaViva trilha={trilha} compacta={false} />
+          </div>
+        )}
+      </div>
     </Resposta>
   );
 };
 
-const LinhasFantasma = () => (
-  <div aria-hidden className="flex flex-col gap-2.5 pt-1 animate-surgir">
-    {["w-11/12", "w-full", "w-3/5"].map((largura, i) => (
-      <span
-        key={largura}
-        className={`h-3 rounded-full linha-fantasma ${largura}`}
-        style={{ animationDelay: `${i * 120}ms` }}
-      />
-    ))}
-  </div>
-);
-
 /**
  * Os trechos que entraram no contexto do modelo, agrupados por arquivo. O
- * rótulo diz "consultado", não "citado": são o que o modelo leu, e a citação
- * de fato está na Relação de Evidências do próprio parecer.
+ * rótulo diz "consultados", não "citados": são o que o modelo leu, e a citação
+ * de fato está na Relação de Evidências do próprio parecer. Por isso o selo
+ * ainda não abre o PDF — a navegação por página é a Etapa 4.
  */
 const FontesConsultadas = ({ fontes }: { fontes: FonteConsultada[] }) => {
   const porArquivo = new Map<string, Set<string>>();
@@ -126,24 +228,40 @@ const FontesConsultadas = ({ fontes }: { fontes: FonteConsultada[] }) => {
   const grupos = [...porArquivo.entries()];
 
   return (
-    <div className="mt-1">
-      <p className="text-details mb-2">
-        contexto consultado · {fontes.length} {fontes.length === 1 ? "trecho" : "trechos"} de{" "}
-        {grupos.length} {grupos.length === 1 ? "documento" : "documentos"}
-      </p>
-      <ul className="flex flex-wrap gap-1.5">
+    <div className="flex min-w-0 max-w-full items-start gap-3">
+      <Tooltip>
+        <TooltipTrigger
+          delay={400}
+          render={
+            <span
+              tabIndex={0}
+              className="rotulo shrink-0 cursor-help rounded-sm pt-[7px] tracking-[0.16em] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            />
+          }
+        >
+          Consultados
+        </TooltipTrigger>
+        <TooltipContent className="max-w-72">
+          {fontes.length} {fontes.length === 1 ? "trecho" : "trechos"} de {grupos.length}{" "}
+          {grupos.length === 1 ? "documento" : "documentos"} entraram no contexto do modelo. A citação de
+          fato está na Relação de Evidências do parecer.
+        </TooltipContent>
+      </Tooltip>
+
+      <ul className="flex min-w-0 flex-1 flex-wrap gap-2">
         {grupos.map(([arquivo, paginas]) => (
-          <li
-            key={arquivo}
-            className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-fio bg-white px-2 py-1 font-mono text-[11.5px]"
-          >
-            <FileText className="size-3.5 shrink-0 text-grafite" strokeWidth={1.75} />
-            <span className="truncate">{arquivo}</span>
-            {paginas.size > 0 && (
-              <span className="shrink-0 text-grafite">
-                p. {[...paginas].sort((a, b) => parseInt(a) - parseInt(b)).join(", ")}
-              </span>
-            )}
+          <li key={arquivo} className="min-w-0 max-w-full">
+            <Badge
+              variant="outline"
+              className="h-6 max-w-full rounded-sm border-primary/35 bg-primary/[0.05] px-2.5 font-mono text-[11.5px] font-normal text-primary"
+            >
+              <span className="truncate">{arquivo}</span>
+              {paginas.size > 0 && (
+                <span className="shrink-0">
+                  · p. {[...paginas].sort((a, b) => parseInt(a) - parseInt(b)).join(", ")}
+                </span>
+              )}
+            </Badge>
           </li>
         ))}
       </ul>
@@ -166,29 +284,18 @@ const AcoesParecer = ({ texto, fixas }: { texto: string; fixas: boolean }) => {
   };
 
   return (
-    <div
-      className={`
-        -ml-2 flex items-center gap-1 transition-opacity duration-200
-        group-hover/resposta:opacity-100 focus-within:opacity-100
-        ${fixas ? "opacity-100" : "opacity-0"}
-      `}
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      onClick={copiar}
+      className={cn(
+        "-mr-1.5 transition-opacity duration-200 group-hover/resposta:opacity-100 focus-visible:opacity-100",
+        fixas ? "opacity-100" : "opacity-0",
+      )}
     >
-      <button
-        type="button"
-        onClick={copiar}
-        className="
-          inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-grafite
-          outline-none cursor-pointer transition-colors duration-150
-          hover:bg-razao-2 hover:text-tinta focus-visible:ring-3 focus-visible:ring-theme/30
-        "
-      >
-        {copiado ? (
-          <Check className="size-3.5 text-theme animate-surgir" />
-        ) : (
-          <Copy className="size-3.5" />
-        )}
-        {copiado ? "Copiado" : "Copiar parecer"}
-      </button>
-    </div>
+      {copiado ? <Check className="text-primary animate-surgir" /> : <Copy />}
+      <span className="rotulo tracking-[0.1em]">{copiado ? "Copiado" : "Copiar parecer"}</span>
+    </Button>
   );
 };

@@ -38,6 +38,9 @@ export interface AuditMeta {
 export interface AuditDoc {
   id: string;
   name: string;
+  /** Páginas processadas na ingestão (só PDF). Ausente nos documentos
+   *  importados antes de a tela guardar esse número. */
+  paginas?: number;
 }
 
 export interface Audit {

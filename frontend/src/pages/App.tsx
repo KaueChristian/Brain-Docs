@@ -12,8 +12,14 @@ export const AppPage = () => {
   
   const params = useParams();
   useEffect(() => {
-    if (params.audit)
-      auditService.getAudit(params.audit).then(audit => {
+    if (!params.audit) {
+      // /app sem auditoria (a marca do cabeçalho): volta para a tela inicial.
+      setCurrentAudit(undefined);
+      setLoadedDocs([]);
+      return;
+    }
+
+    auditService.getAudit(params.audit).then(audit => {
         setCurrentAudit(audit);
         setLoadedDocs([]);
       })

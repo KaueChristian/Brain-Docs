@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowDown, PanelLeftOpen, Trash2 } from "lucide-react";
+import { cn } from "cn";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { AuditMessage, FonteConsultada } from "@/types/audit";
 import { auditService } from "@/services/auditService";
@@ -11,12 +13,14 @@ import { useSidebar } from "@/context/SidebarContext";
 import { fileService } from "@/services/fileService";
 import { API_BASE_URL, apiService } from "@/services/apiService";
 import { useStatusBackend, type StatusBackend } from "@/hooks/useStatusBackend";
+import { useUsuario } from "@/hooks/useUsuario";
 import { avancarTrilha, encerrarTrilha, type EtapaViva } from "./trilha";
 import {
   MensagemAviso,
   MensagemErro,
   MensagemParecer,
   MensagemUsuario,
+  NotaDeSessao,
   RespostaEmConstrucao,
 } from "./MensagensChat";
 import { ConversaVazia } from "./ConversaVazia";
@@ -31,6 +35,7 @@ export const QueryTerminal = () => {
   const { aberta, alternar } = useSidebar();
   const navigate = useNavigate();
   const { status, info } = useStatusBackend();
+  const usuario = useUsuario();
 
   const [inputMessage, setInputMessage] = useState("");
   // Auditoria que está esperando um parecer. Guardar o id (e não só um
@@ -40,6 +45,9 @@ export const QueryTerminal = () => {
   const [streamText, setStreamText] = useState("");
   const [trilha, setTrilha] = useState<EtapaViva[]>([]);
   const [noFim, setNoFim] = useState(true);
+  // Parecer que acabou de ser emitido: ele assume o lugar da resposta que
+  // estava sendo escrita sem repetir a animação de entrada (ver `CartaoParecer`).
+  const [recemEmitida, setRecemEmitida] = useState<{ auditId: string; idx: number }>();
 
   const abortRef = useRef<AbortController>(undefined);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -150,6 +158,7 @@ export const QueryTerminal = () => {
       };
 
       await auditService.logContent(id, aiResponse);
+      setRecemEmitida({ auditId: id, idx: audit.contents.length + 1 });
       anexar(id, aiResponse);
     } catch (error: unknown) {
       if (controle.signal.aborted) {
@@ -188,36 +197,56 @@ export const QueryTerminal = () => {
     dirService.rmAuditDir(id);
   };
 
+  const secao = currentAudit && {
+    docs: String(currentAudit.docs.length).padStart(2, "0"),
+    nome: currentAudit.meta.name,
+    criada: dataDaSessao(currentAudit.meta.date),
+  };
+
   return (
-    <section className="flex flex-col h-full w-full min-w-0">
-      <header className="h-14 shrink-0 flex items-center gap-2 border-b border-fio/80 px-4">
-        {!aberta && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={alternar}
-            title="Mostrar barra lateral (Ctrl+B)"
-            aria-label="Mostrar barra lateral"
-            className="animate-surgir"
-          >
-            <PanelLeftOpen />
-          </Button>
-        )}
+    <section className="flex h-full w-full min-w-0 flex-col">
+      <header className="h-[110px] shrink-0 border-b bg-background">
+        <div className="mx-auto flex h-full w-full max-w-[684px] flex-col justify-center gap-2 px-9">
+          <div className="flex items-center gap-3">
+            {!aberta && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={alternar}
+                title="Mostrar barra lateral (Ctrl+B)"
+                aria-label="Mostrar barra lateral"
+                className="-ml-2 animate-surgir"
+              >
+                <PanelLeftOpen />
+              </Button>
+            )}
+            <h1 className="min-w-0 truncate font-heading text-[29px] leading-none font-medium tracking-[-0.005em]">
+              Terminal de consulta
+            </h1>
+            <div className="ml-auto flex shrink-0 items-center">
+              <ExcluirAuditoria key={auditId} onExcluir={excluirAuditoria} />
+            </div>
+          </div>
 
-        <h1
-          key={auditId}
-          className="min-w-0 truncate font-serif text-[1.3rem] leading-tight tracking-[-0.01em] animate-surgir"
-        >
-          {currentAudit?.meta.name}
-        </h1>
-
-        <div className="ml-auto flex shrink-0 items-center gap-2">
-          <StatusMotor status={status} modelo={info?.llm} />
-          <ExcluirAuditoria key={auditId} onExcluir={excluirAuditoria} />
+          <div className="flex min-h-[26px] items-center gap-4">
+            <p
+              key={auditId}
+              title={secao?.nome}
+              className="rotulo min-w-0 flex-1 truncate tracking-[0.11em] text-muted-foreground animate-surgir"
+            >
+              {secao?.nome} · {secao?.docs} {currentAudit?.docs.length === 1 ? "documento" : "documentos"}
+            </p>
+            {info && (
+              <p className="rotulo hidden max-w-[150px] shrink-0 text-left leading-[1.45] tracking-[0.1em] text-muted-foreground min-[900px]:block">
+                {info.llm} · {info.embeddings}
+              </p>
+            )}
+            <StatusMotor status={status} modelo={info?.llm} />
+          </div>
         </div>
       </header>
 
-      <div className="relative flex-1 min-h-0">
+      <div className="relative min-h-0 flex-1">
         {/* Sem scroll anchoring: quem decide manter o fim à vista é o
             observador acima; o ajuste automático do navegador brigava com ele
             quando a resposta em construção era trocada pelo parecer final. */}
@@ -230,7 +259,7 @@ export const QueryTerminal = () => {
               ao trocar de auditoria deixava o observador preso ao antigo. */}
           <div
             ref={conteudoRef}
-            className="mx-auto flex min-h-full w-full max-w-[48.5rem] flex-col gap-8 px-5 pt-8 pb-6"
+            className="mx-auto flex min-h-full w-full max-w-[684px] flex-col gap-7 px-9 pt-[34px] pb-8"
           >
             {mensagens.length === 0 && !conversandoAqui ? (
               <ConversaVazia
@@ -240,15 +269,22 @@ export const QueryTerminal = () => {
                 }}
               />
             ) : (
-              mensagens.map((msg, idx) => {
-                const key = `${auditId}-${idx}`;
-                const ultima = idx === mensagens.length - 1 && !conversandoAqui;
+              <>
+                <NotaDeSessao>Auditoria criada · {secao?.criada}</NotaDeSessao>
 
-                if (msg.role === "ai") return <MensagemParecer key={key} mensagem={msg} ultima={ultima} />;
-                if (msg.role === "error") return <MensagemErro key={key} content={msg.content} />;
-                if (msg.role === "aviso") return <MensagemAviso key={key} content={msg.content} />;
-                return <MensagemUsuario key={key} content={msg.content} />;
-              })
+                {mensagens.map((msg, idx) => {
+                  const key = `${auditId}-${idx}`;
+                  const ultima = idx === mensagens.length - 1 && !conversandoAqui;
+                  const semEntrada =
+                    !!recemEmitida && recemEmitida.auditId === auditId && recemEmitida.idx === idx;
+
+                  if (msg.role === "ai")
+                    return <MensagemParecer key={key} mensagem={msg} ultima={ultima} semEntrada={semEntrada} />;
+                  if (msg.role === "error") return <MensagemErro key={key} content={msg.content} />;
+                  if (msg.role === "aviso") return <MensagemAviso key={key} content={msg.content} />;
+                  return <MensagemUsuario key={key} content={msg.content} usuario={usuario} />;
+                })}
+              </>
             )}
 
             {conversandoAqui && <RespostaEmConstrucao trilha={trilha} texto={streamText} />}
@@ -258,27 +294,27 @@ export const QueryTerminal = () => {
         {/* Esmaece o texto que passa por baixo do campo de pergunta. */}
         <div
           aria-hidden
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-papel to-transparent"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-background to-transparent"
         />
 
-        <button
+        <Button
           type="button"
+          variant="outline"
+          size="icon"
           onClick={() => {
             noFimRef.current = true;
             rolarParaFim("smooth");
           }}
           aria-label="Ir para o fim da conversa"
           tabIndex={noFim ? -1 : 0}
-          className={`
-            absolute bottom-3 left-1/2 grid size-9 -translate-x-1/2 place-items-center rounded-full
-            border border-fio bg-white text-tinta shadow-folha outline-none cursor-pointer
-            transition-[opacity,transform] duration-200 ease-saida
-            hover:bg-papel focus-visible:ring-3 focus-visible:ring-theme/30
-            ${noFim ? "pointer-events-none translate-y-2 opacity-0" : "translate-y-0 opacity-100"}
-          `}
+          className={cn(
+            "absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-sm",
+            "transition-[opacity,transform,background-color,border-color] duration-200 ease-saida",
+            noFim ? "pointer-events-none translate-y-2 opacity-0" : "translate-y-0 opacity-100",
+          )}
         >
-          <ArrowDown className="size-4" />
-        </button>
+          <ArrowDown />
+        </Button>
       </div>
 
       <Composer
@@ -291,7 +327,6 @@ export const QueryTerminal = () => {
         }}
         isChatting={conversandoAqui}
         bloqueado={isChatting && !conversandoAqui}
-        modelo={info?.llm}
         textareaRef={textareaRef}
       />
     </section>
@@ -304,41 +339,56 @@ const mensagemDeErro = (error: unknown) =>
     ? `O backend não respondeu em ${API_BASE_URL}. Confira se o servidor está rodando e envie a pergunta de novo.`
     : (error as Error).message;
 
+const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+
+/** "09 ago 2026 · 14:32": quando a auditoria foi criada. */
+const dataDaSessao = (date: Date) => {
+  const dia = String(date.getDate()).padStart(2, "0");
+  const hora = date.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  return `${dia} ${MESES[date.getMonth()]} ${date.getFullYear()} · ${hora}`;
+};
+
 const STATUS: Record<StatusBackend, { rotulo: string; ponto: string; caixa: string }> = {
   online: {
-    rotulo: "Motor local ativo",
-    ponto: "bg-theme",
-    caixa: "border-fio bg-white/70 text-grafite",
+    rotulo: "Online",
+    ponto: "bg-primary",
+    caixa: "border-primary/30 bg-primary/[0.04] text-primary",
   },
   offline: {
-    rotulo: "Backend fora do ar",
-    ponto: "bg-erro",
-    caixa: "border-erro/25 bg-erro-soft text-erro",
+    rotulo: "Offline",
+    ponto: "bg-destructive",
+    caixa: "border-destructive/30 bg-destructive/10 text-destructive",
   },
   verificando: {
-    rotulo: "Verificando o backend",
-    ponto: "bg-grafite/40",
-    caixa: "border-fio bg-white/70 text-grafite",
+    rotulo: "Verificando",
+    ponto: "bg-muted-foreground/50",
+    caixa: "border-border bg-card/70 text-muted-foreground",
   },
 };
 
+/** Estado real do backend local (`/api/status`), não um "online" fixo na tela. */
 const StatusMotor = ({ status, modelo }: { status: StatusBackend; modelo?: string }) => {
   const { rotulo, ponto, caixa } = STATUS[status];
 
   return (
-    <span
+    <Badge
+      variant="outline"
       role="status"
       title={`Backend em ${API_BASE_URL}${modelo ? ` · modelo ${modelo}` : ""}`}
-      className={`hidden sm:inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-[12px] transition-colors duration-300 ${caixa}`}
+      className={cn(
+        "rotulo h-[26px] gap-2 rounded-md px-3 text-[10px] font-medium tracking-[0.12em]",
+        "transition-colors duration-300",
+        caixa,
+      )}
     >
-      <span className="relative flex size-2">
+      <span className="relative flex size-1.5">
         {status === "online" && (
-          <span aria-hidden className="absolute inset-0 rounded-full bg-theme animate-onda" />
+          <span aria-hidden className="absolute inset-0 rounded-full bg-primary animate-onda" />
         )}
-        <span className={`relative size-2 rounded-full ${ponto}`} />
+        <span className={cn("relative size-1.5 rounded-full", ponto)} />
       </span>
       {rotulo}
-    </span>
+    </Badge>
   );
 };
 
@@ -364,7 +414,7 @@ const ExcluirAuditoria = ({ onExcluir }: { onExcluir: () => void }) => {
         onClick={() => setConfirmando(true)}
         title="Excluir auditoria"
         aria-label="Excluir auditoria"
-        className="hover:bg-erro-soft hover:text-erro"
+        className="hover:bg-destructive/10 hover:text-destructive"
       >
         <Trash2 />
       </Button>
@@ -375,9 +425,9 @@ const ExcluirAuditoria = ({ onExcluir }: { onExcluir: () => void }) => {
     <div
       role="group"
       aria-label="Confirmar exclusão"
-      className="flex items-center gap-1 rounded-full border border-erro/25 bg-erro-soft py-1 pl-3 pr-1 animate-surgir"
+      className="flex items-center gap-1 rounded-md border border-destructive/30 bg-destructive/10 py-1 pr-1 pl-3 animate-surgir"
     >
-      <span className="text-[12.5px] text-erro">Excluir a auditoria e a conversa?</span>
+      <span className="text-[13px] text-destructive">Excluir a auditoria e a conversa?</span>
       <Button size="xs" variant="ghost" onClick={() => setConfirmando(false)} autoFocus>
         Cancelar
       </Button>

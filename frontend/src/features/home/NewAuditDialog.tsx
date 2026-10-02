@@ -9,6 +9,8 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { useAuditsResumed } from "@/context/AuditsResumedContext";
 import { useCurrentAudit } from "@/context/CurrentAuditContext";
 import { createNewAudit } from "@/utils/CreateNewAudit";
@@ -75,9 +77,15 @@ export const NewAuditDialog = ({
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <label className="flex flex-col gap-1.5">
-            <span className="text-details">nome da auditoria</span>
-            <input
+          <div className="flex flex-col gap-2">
+            <Label
+              htmlFor="new-audit-name"
+              className="rotulo text-[10px] leading-[1.4] font-medium tracking-[0.16em] text-muted-foreground"
+            >
+              Nome da auditoria
+            </Label>
+            <Input
+              id="new-audit-name"
               type="text"
               name="new-audit-name"
               autoFocus
@@ -85,20 +93,14 @@ export const NewAuditDialog = ({
               placeholder="Ex.: Contrato 045/2024 — vigência"
               aria-invalid={!!erro}
               onChange={() => erro && setErro(undefined)}
-              className="
-                rounded-lg border border-fio bg-papel px-3 py-2.5 w-full text-[15px]
-                outline-none transition-[border-color,box-shadow] duration-150
-                placeholder:text-grafite/70
-                focus:border-theme/60 focus:ring-4 focus:ring-theme/10
-                aria-invalid:border-erro/60 aria-invalid:ring-4 aria-invalid:ring-erro/10
-              "
+              className="h-11 rounded-lg bg-card px-3 text-base shadow-none placeholder:text-muted-foreground/80 focus-visible:border-primary/60 focus-visible:ring-primary/15 md:text-base"
             />
             {erro && (
-              <span role="alert" className="text-xs text-erro animate-surgir">
+              <p role="alert" className="text-sm text-destructive animate-surgir">
                 {erro}
-              </span>
+              </p>
             )}
-          </label>
+          </div>
 
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => setOpen(false)}>

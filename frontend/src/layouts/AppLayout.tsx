@@ -1,16 +1,19 @@
 import { SideBar } from "@/features/SideBar";
 import { SidebarProvider } from "@/context/SidebarContext";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { Outlet } from "react-router-dom";
 
 export const AppLayout = () => {
   return (
     <SidebarProvider>
-      <div className="h-screen w-full flex bg-papel text-tinta font-sans overflow-hidden">
-        <SideBar />
-        <main className="flex-1 min-w-0 h-full">
-          <Outlet />
-        </main>
-      </div>
+      <TooltipProvider>
+        <div className="flex h-screen w-full overflow-hidden bg-background text-foreground">
+          <SideBar />
+          <main className="h-full min-w-0 flex-1">
+            <Outlet />
+          </main>
+        </div>
+      </TooltipProvider>
     </SidebarProvider>
   );
 };

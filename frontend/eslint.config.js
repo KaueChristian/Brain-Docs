@@ -20,4 +20,10 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    // Os componentes do shadcn exportam as variantes (`buttonVariants`,
+    // `badgeVariants`) junto do componente: é o formato que o CLI gera.
+    files: ['src/components/ui/**/*.{ts,tsx}'],
+    rules: { 'react-refresh/only-export-components': 'off' },
+  },
 ])

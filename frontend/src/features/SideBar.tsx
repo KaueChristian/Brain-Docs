@@ -2,22 +2,26 @@ import { useAuditsResumed } from "@/context/AuditsResumedContext";
 import { useOpenDoc } from "@/context/OpenFileContext";
 import {
   AlertCircle,
-  FileText,
+  File,
   HelpCircle,
   PanelLeftClose,
+  Plus,
   Settings,
-  SquarePen,
   Table2,
   Upload,
+  User,
   X,
 } from "lucide-react";
 import { Link } from "react-router-dom";
+import { cn } from "cn";
 import { NewAuditDialog } from "./home/NewAuditDialog";
 import { Button } from "@/components/ui/button";
-import { Marca } from "@/components/ui/marca";
+import { Progress } from "@/components/ui/progress";
+import { Marca } from "@/components/Marca";
 import { useLoadedDocs } from "@/context/LoadedDocsContext";
 import { useCurrentAudit } from "@/context/CurrentAuditContext";
 import { useSidebar } from "@/context/SidebarContext";
+import { useUsuario } from "@/hooks/useUsuario";
 import { fileService } from "@/services/fileService";
 import type { AuditDoc, AuditMeta } from "@/types/audit";
 import { dirService } from "@/services/dirService";
@@ -29,6 +33,7 @@ export const SideBar = () => {
   const { currentAudit, setCurrentAudit } = useCurrentAudit();
   const { auditsResumed, setAuditsResumed } = useAuditsResumed();
   const { loadedDocs, setLoadedDocs } = useLoadedDocs();
+  const usuario = useUsuario();
 
   const { setOpenDoc } = useOpenDoc();
 
@@ -49,11 +54,14 @@ export const SideBar = () => {
     setImportError(undefined);
     setImportando(fileName);
     try {
-      await apiService.ingest(result.filePath, fileName);
+      const ingestao = await apiService.ingest(result.filePath, fileName);
 
       const auditDoc: AuditDoc = {
         id: crypto.randomUUID(),
         name: result.fileName || "",
+        ...(extensao(fileName) === "pdf" && ingestao.pages_processed
+          ? { paginas: ingestao.pages_processed }
+          : {}),
       };
 
       const metaPath = await dirService.auditMetaPath(auditId);
@@ -89,127 +97,134 @@ export const SideBar = () => {
     }
   };
 
-  const grupos = agruparPorData(auditsResumed);
+  const recentes = [...auditsResumed].sort((a, b) => b.date.getTime() - a.date.getTime());
 
   return (
     <aside
       aria-label="Auditorias"
       inert={!aberta}
-      className={`
-        h-full shrink-0 overflow-hidden bg-razao border-r
-        transition-[width,border-color] duration-300 ease-saida
-        ${aberta ? "w-68 border-fio" : "w-0 border-transparent"}
-      `}
+      className={cn(
+        "h-full shrink-0 overflow-hidden border-r bg-sidebar text-sidebar-foreground",
+        "transition-[width,border-color] duration-300 ease-saida",
+        aberta ? "w-[302px] border-sidebar-border" : "w-0 border-transparent",
+      )}
     >
       {/* Largura fixa por dentro: o conteúdo não se reorganiza enquanto a
           barra abre e fecha, só é revelado. */}
-      <div className="w-68 h-full flex flex-col">
-        <div className="flex items-center gap-2.5 px-4 pt-4 pb-3">
-          <Link
-            to="/app"
-            className="flex items-center gap-2.5 min-w-0 rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-theme/30"
-          >
-            <Marca />
-            <span className="flex flex-col leading-none">
-              <span className="font-serif text-[1.4rem] font-medium tracking-[-0.015em]">
+      <div className="flex h-full w-[301px] flex-col">
+        <header className="flex h-[110px] shrink-0 flex-col justify-center gap-3 border-b border-sidebar-border px-6 pt-2">
+          <div className="flex items-center">
+            <Link
+              to="/app"
+              className="flex min-w-0 items-center gap-3 rounded-md outline-none focus-visible:ring-3 focus-visible:ring-sidebar-ring/30"
+            >
+              <Marca className="size-8" />
+              <span className="font-heading text-[32px] leading-none font-medium tracking-[-0.01em]">
                 Brain-Docs
               </span>
-              <span className="text-details mt-1">auditoria local · rag</span>
-            </span>
-          </Link>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="ml-auto"
-            onClick={alternar}
-            title="Recolher barra lateral (Ctrl+B)"
-            aria-label="Recolher barra lateral"
-          >
-            <PanelLeftClose />
-          </Button>
-        </div>
+            </Link>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="ml-auto -mr-1"
+              onClick={alternar}
+              title="Recolher barra lateral (Ctrl+B)"
+              aria-label="Recolher barra lateral"
+            >
+              <PanelLeftClose />
+            </Button>
+          </div>
+          <p className="rotulo tracking-[0.17em] text-muted-foreground">
+            Sistema de auditoria RAG · local
+          </p>
+        </header>
 
-        <div className="px-3 pb-2">
+        <div className="shrink-0 px-6 pt-5">
           <NewAuditDialog
             trigger={
-              <Button variant="outline" className="w-full justify-start gap-2.5 h-10 px-3">
-                <SquarePen className="text-theme" />
+              <Button variant="brand" size="xl" className="h-[46px] w-full text-[17.25px]">
+                <Plus className="size-[18px]" strokeWidth={1.6} />
                 Nova auditoria
               </Button>
             }
           />
         </div>
 
-        <nav aria-label="Auditorias recentes" className="flex-1 min-h-0 overflow-y-auto px-3 pb-3">
-          {auditsResumed.length === 0 && (
-            <p className="px-2 py-4 text-[13px] leading-relaxed text-grafite">
-              Nenhuma auditoria ainda. Crie a primeira para começar a consultar o
-              acervo.
+        <h2 className="rotulo mt-[22px] flex shrink-0 items-center justify-between px-6 tracking-[0.19em] text-muted-foreground">
+          Auditorias recentes
+          <span className="tracking-[0.12em]">{String(recentes.length).padStart(2, "0")}</span>
+        </h2>
+
+        <nav aria-label="Auditorias recentes" className="mt-3 min-h-0 flex-1 overflow-y-auto px-4 pb-3">
+          {recentes.length === 0 && (
+            <p className="px-3.5 py-3 text-[15px] leading-snug text-muted-foreground">
+              Nenhuma auditoria ainda. Crie a primeira para começar a consultar o acervo.
             </p>
           )}
 
-          {grupos.map((grupo) => (
-            <section key={grupo.rotulo} className="mt-4 first:mt-2">
-              <h3 className="text-details px-3 mb-1.5">{grupo.rotulo}</h3>
-              <ul className="flex flex-col gap-0.5">
-                {grupo.itens.map((a, i) => {
-                  const ativa = currentAudit?.meta.id === a.id;
-                  return (
-                    <li
-                      key={a.id}
-                      className="animate-surgir"
-                      style={{ animationDelay: `${Math.min(i, 8) * 35}ms` }}
+          <ul className="flex flex-col">
+            {recentes.map((a, i) => {
+              const ativa = currentAudit?.meta.id === a.id;
+              return (
+                <li
+                  key={a.id}
+                  className="animate-surgir"
+                  style={{ animationDelay: `${Math.min(i, 8) * 40}ms` }}
+                >
+                  <Link
+                    to={`/app/${a.id}`}
+                    aria-current={ativa ? "page" : undefined}
+                    className={cn(
+                      "group/item relative flex flex-col gap-1 rounded-sm px-3.5 py-2 outline-none",
+                      "transition-colors duration-200 ease-saida focus-visible:ring-3 focus-visible:ring-sidebar-ring/30",
+                      ativa ? "bg-background" : "hover:bg-sidebar-accent",
+                    )}
+                  >
+                    {/* A régua verde do item aberto é traçada de cima para baixo. */}
+                    <span
+                      aria-hidden
+                      className={cn(
+                        "absolute inset-y-0 left-0 w-0.5 origin-top bg-sidebar-primary",
+                        "transition-transform duration-500 ease-saida",
+                        ativa ? "scale-y-100" : "scale-y-0",
+                      )}
+                    />
+                    <span
+                      className={cn(
+                        "truncate text-[14.8px] leading-[22px] transition-colors duration-200",
+                        ativa ? "text-foreground" : "text-foreground/70 group-hover/item:text-foreground",
+                      )}
                     >
-                      <Link
-                        to={`/app/${a.id}`}
-                        aria-current={ativa ? "page" : undefined}
-                        className={`
-                          relative flex flex-col gap-0.5 rounded-lg px-3 py-2 outline-none
-                          transition-[background-color,box-shadow] duration-200
-                          focus-visible:ring-3 focus-visible:ring-theme/30
-                          ${ativa ? "bg-white shadow-folha" : "hover:bg-razao-2"}
-                        `}
-                      >
-                        <span
-                          aria-hidden
-                          className={`
-                            absolute left-0 top-2.5 bottom-2.5 w-[3px] rounded-full bg-theme
-                            transition-transform duration-300 ease-saida
-                            ${ativa ? "scale-y-100" : "scale-y-0"}
-                          `}
-                        />
-                        <span className="text-[13.5px] font-medium truncate">{a.name}</span>
-                        <span className="font-mono text-[11px] text-grafite">
-                          {quando(a.date, grupo.rotulo === "hoje")} ·{" "}
-                          {a.docs} {a.docs === 1 ? "documento" : "documentos"}
-                        </span>
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          ))}
+                      {a.name}
+                    </span>
+                    <span className="rotulo tracking-[0.07em] text-muted-foreground">
+                      {String(a.docs).padStart(2, "0")} docs · {dataCurta(a.date)}
+                    </span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
         </nav>
 
         {currentAudit && (
           <section
             aria-label="Documentos importados"
-            className="border-t border-fio px-3 pt-3 pb-2 flex flex-col max-h-[42%] min-h-0"
+            className="flex max-h-[46%] min-h-0 shrink-0 flex-col border-t border-sidebar-border px-6 pt-5 pb-[18px]"
           >
-            <div className="flex items-center justify-between gap-1 pl-3 mb-1.5">
-              <h3 className="text-details">
-                importados aqui{" "}
-                <span className="text-tinta/60">
+            <div className="flex shrink-0 items-center justify-between">
+              <h2 className="rotulo tracking-[0.19em] text-muted-foreground">
+                Importados aqui
+                <span className="ml-2 tracking-[0.12em]">
                   {String(currentAudit.docs.length).padStart(2, "0")}
                 </span>
-              </h3>
+              </h2>
               <Button
                 variant="ghost"
                 size="xs"
                 disabled={!!importando}
                 onClick={importar}
-                className="text-theme hover:text-theme-forte"
+                className="-mr-2 h-6 gap-2 font-heading text-[14.5px] font-semibold text-primary hover:bg-primary/[0.07] hover:text-primary [&_svg:not([class*=size-])]:size-[13px]"
               >
                 <Upload />
                 Importar
@@ -219,24 +234,24 @@ export const SideBar = () => {
             {importError && (
               <div
                 role="alert"
-                className="mb-2 flex items-start gap-2 rounded-lg border border-erro/25 bg-erro-soft px-2.5 py-2 text-xs text-erro animate-surgir"
+                className="mt-3 flex shrink-0 items-start gap-2 rounded-sm border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs text-destructive animate-surgir"
               >
-                <AlertCircle className="size-3.5 mt-px shrink-0" />
+                <AlertCircle className="mt-px size-3.5 shrink-0" />
                 <p className="min-w-0 flex-1 break-words leading-snug">{importError}</p>
                 <button
                   type="button"
                   onClick={() => setImportError(undefined)}
                   aria-label="Fechar aviso"
-                  className="shrink-0 rounded hover:bg-erro/10 cursor-pointer"
+                  className="shrink-0 cursor-pointer rounded-sm hover:bg-destructive/10"
                 >
                   <X className="size-3.5" />
                 </button>
               </div>
             )}
 
-            <ul className="flex flex-col gap-px overflow-y-auto min-h-0">
-              {currentAudit.docs.map((d) => (
-                <li key={d.id} className="animate-surgir">
+            <ul className="mt-1.5 flex min-h-0 flex-col gap-2 overflow-y-auto">
+              {currentAudit.docs.map((d, i) => (
+                <li key={d.id} className="animate-surgir" style={{ animationDelay: `${Math.min(i, 6) * 40}ms` }}>
                   <button
                     type="button"
                     title={d.name}
@@ -247,63 +262,67 @@ export const SideBar = () => {
                       setOpenDoc(d);
                       // TO-DO: abrir no visualizador (Etapa 4)
                     }}
-                    className="
-                      flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left
-                      outline-none transition-colors duration-150 cursor-pointer
-                      hover:bg-razao-2 focus-visible:ring-3 focus-visible:ring-theme/30
-                    "
+                    className={cn(
+                      "flex h-[38px] w-full cursor-pointer items-center gap-2.5 rounded-sm border bg-background px-3 text-left",
+                      "outline-none transition-[background-color,border-color] duration-200 ease-saida",
+                      "hover:border-primary/40 hover:bg-card focus-visible:ring-3 focus-visible:ring-sidebar-ring/30",
+                    )}
                   >
-                    <TipoArquivo nome={d.name} />
-                    <span className="font-mono text-[12px] truncate">{semExtensao(d.name)}</span>
+                    <IconeArquivo nome={d.name} />
+                    <span className="min-w-0 flex-1 truncate text-[13.1px]">{d.name}</span>
+                    <span
+                      className={cn(
+                        "rotulo shrink-0 tracking-[0.06em] text-muted-foreground",
+                        d.paginas && "normal-case",
+                      )}
+                    >
+                      {d.paginas ? `${d.paginas} p` : extensao(d.name)}
+                    </span>
                   </button>
                 </li>
               ))}
 
               {importando && (
                 <li className="animate-surgir" aria-live="polite">
-                  <div className="flex flex-col gap-1.5 rounded-md bg-white/70 px-2 py-2">
+                  <div className="flex flex-col gap-2 rounded-sm border border-dashed bg-background/60 px-3 py-2.5">
                     <div className="flex items-center gap-2.5">
-                      <TipoArquivo nome={importando} />
-                      <span className="font-mono text-[12px] truncate">{semExtensao(importando)}</span>
+                      <IconeArquivo nome={importando} />
+                      <span className="min-w-0 flex-1 truncate text-[13.1px]">{importando}</span>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="relative h-[3px] flex-1 overflow-hidden rounded-full bg-razao-2">
-                        <span className="absolute inset-y-0 w-2/5 rounded-full bg-theme animate-indeterminado" />
-                      </span>
-                      <span className="font-mono text-[10.5px] text-grafite">indexando</span>
+                    <div className="flex items-center gap-2.5">
+                      <Progress
+                        value={null}
+                        aria-label={`Indexando ${importando}`}
+                        className="flex-1 flex-nowrap gap-0"
+                        indicatorClassName="w-2/5 animate-indeterminado"
+                      />
+                      <span className="rotulo text-muted-foreground">indexando</span>
                     </div>
                   </div>
                 </li>
               )}
             </ul>
 
-            {currentAudit.docs.length === 0 && !importando && (
-              <p className="px-3 pb-2 pt-0.5 text-xs leading-relaxed text-grafite">
-                PDF e TXT entram na busca documental; CSV e JSON, no cálculo
-                sobre dados. A busca consulta todo o acervo indexado, não só o
-                que foi importado aqui.
-              </p>
-            )}
+            <p className="mt-2.5 shrink-0 font-mono text-[10px] leading-[1.45] text-muted-foreground">
+              {currentAudit.docs.length === 0 && !importando
+                ? "PDF e TXT entram na busca documental; CSV e JSON, no cálculo sobre dados. A busca consulta todo o acervo indexado, não só o que foi importado aqui."
+                : "A ingestão pode levar de segundos a minutos conforme o tamanho e o tipo do arquivo."}
+            </p>
           </section>
         )}
 
-        <div className="border-t border-fio px-3 py-2.5 flex items-center gap-2.5">
-          <span
-            aria-hidden
-            className="grid place-items-center size-7 rounded-full bg-tinta text-papel font-mono text-[11px] font-medium"
-          >
-            I
-          </span>
-          <span className="text-[13px] truncate">inspector_401</span>
-          <div className="ml-auto flex">
-            <Button variant="ghost" size="icon-sm" title="Configurações" aria-label="Configurações">
-              <Settings />
-            </Button>
-            <Button variant="ghost" size="icon-sm" title="Ajuda" aria-label="Ajuda">
-              <HelpCircle />
-            </Button>
-          </div>
-        </div>
+        <footer className="flex h-[61px] shrink-0 items-center gap-2.5 border-t border-sidebar-border px-6">
+          <Button variant="ghost" size="icon-sm" title="Configurações" aria-label="Configurações">
+            <Settings />
+          </Button>
+          <Button variant="ghost" size="icon-sm" title="Usuário" aria-label="Usuário">
+            <User />
+          </Button>
+          <Button variant="ghost" size="icon-sm" title="Ajuda" aria-label="Ajuda">
+            <HelpCircle />
+          </Button>
+          <span className="rotulo ml-auto truncate text-muted-foreground">{usuario}</span>
+        </footer>
       </div>
     </aside>
   );
@@ -313,62 +332,25 @@ const TABULARES = ["csv", "json"];
 
 const extensao = (nome: string) => nome.split(".").pop()?.toLowerCase() ?? "";
 
-const semExtensao = (nome: string) => nome.replace(/\.[^.]+$/, "");
-
 /**
- * Selo do tipo de arquivo. Distingue o que vai para a busca documental
- * (PDF/TXT) do que vai para o cálculo sobre dados (CSV/JSON): as duas rotas
- * do backend tratam esses arquivos de formas diferentes.
+ * Ícone do arquivo. Distingue o que vai para a busca documental (PDF/TXT) do
+ * que vai para o cálculo sobre dados (CSV/JSON): as duas rotas do backend
+ * tratam esses arquivos de formas diferentes.
  */
-const TipoArquivo = ({ nome }: { nome: string }) => {
-  const ext = extensao(nome);
-  const tabular = TABULARES.includes(ext);
-  const Icone = tabular ? Table2 : FileText;
-
-  return (
-    <span
-      className={`
-        flex items-center gap-1 shrink-0 rounded-[5px] border px-1 py-px
-        font-mono text-[9.5px] font-medium uppercase tracking-wide
-        ${tabular ? "border-theme/25 bg-theme-soft text-theme" : "border-fio bg-white text-grafite"}
-      `}
-    >
-      <Icone className="size-3" strokeWidth={1.75} />
-      {ext || "?"}
-    </span>
-  );
-};
-
-const DIA_MS = 24 * 60 * 60 * 1000;
-
-const inicioDoDia = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-
-/** Agrupa as auditorias por quando foram criadas, mais recentes primeiro. */
-const agruparPorData = (audits: AuditMeta[]) => {
-  const hoje = inicioDoDia(new Date());
-  const rotulos = ["hoje", "ontem", "últimos 7 dias", "anteriores"] as const;
-  const grupos = new Map<string, AuditMeta[]>();
-
-  [...audits]
-    .sort((a, b) => b.date.getTime() - a.date.getTime())
-    .forEach((a) => {
-      const dias = Math.round((hoje - inicioDoDia(a.date)) / DIA_MS);
-      const rotulo = dias <= 0 ? rotulos[0] : dias === 1 ? rotulos[1] : dias < 7 ? rotulos[2] : rotulos[3];
-      grupos.set(rotulo, [...(grupos.get(rotulo) ?? []), a]);
-    });
-
-  return rotulos
-    .filter((r) => grupos.has(r))
-    .map((rotulo) => ({ rotulo, itens: grupos.get(rotulo)! }));
+const IconeArquivo = ({ nome }: { nome: string }) => {
+  const Icone = TABULARES.includes(extensao(nome)) ? Table2 : File;
+  return <Icone aria-hidden className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.75} />;
 };
 
 const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 
-/** Hora para as de hoje; dia e mês (e ano, se outro) para as demais. */
-const quando = (date: Date, hoje: boolean) => {
-  if (hoje) {
-    return date.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
-  }
+const mesmoDia = (a: Date, b: Date) =>
+  a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+
+/** "hoje" para as de hoje; dia e mês (e ano, se outro) para as demais. */
+const dataCurta = (date: Date) => {
+  const agora = new Date();
+  if (mesmoDia(date, agora)) return "hoje";
   const dia = `${String(date.getDate()).padStart(2, "0")} ${MESES[date.getMonth()]}`;
-  return date.getFullYear() === new Date().getFullYear() ? dia : `${dia} ${date.getFullYear()}`;
+  return date.getFullYear() === agora.getFullYear() ? dia : `${dia} ${date.getFullYear()}`;
 };

@@ -3,6 +3,14 @@ import { fileService } from "./fileService";
 import { dirService } from "./dirService";
 
 export const auditService = {
+  /** Nome do usuário local, gravado em `general.json` na primeira execução. */
+  async getUsername(): Promise<string | undefined> {
+    const general = JSON.parse(
+      await fileService.read(await dirService.generalDataPath()),
+    );
+    return typeof general.username === "string" ? general.username : undefined;
+  },
+
   async getAllResumed(): Promise<AuditMeta[]> {
     const general = JSON.parse(
       await fileService.read(await dirService.generalDataPath()),
