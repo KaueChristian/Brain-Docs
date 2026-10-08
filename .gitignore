@@ -83,6 +83,9 @@ Thumbs.db
 node_modules/
 dist/
 build/
+# frontend/build/ NÃO é saída de compilação: guarda o ícone do aplicativo e a logo de
+# origem (lidos em tempo de execução pelo Electron e pelo electron-builder).
+!frontend/build/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

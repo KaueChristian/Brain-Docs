@@ -53,6 +53,35 @@ export const registerFileHandlers = () => {
     };
   });
 
+  // Vários arquivos de uma vez (importação em lote). Devolve a lista na ordem
+  // em que o usuário os selecionou; `canceled` com lista vazia se fechar o diálogo.
+  ipcMain.handle("files:shallowOpenMany", async (_, options = {}) => {
+    const result = await dialog.showOpenDialog({
+      properties: ["openFile", "multiSelections"],
+      filters: options.filters,
+    });
+
+    if (result.canceled || result.filePaths.length === 0) {
+      return { canceled: true, files: [] };
+    }
+
+    const files = await Promise.all(
+      result.filePaths.map(async (filePath) => {
+        const stats = await fs.stat(filePath);
+        return {
+          filePath,
+          fileName: path.basename(filePath),
+          extension: path.extname(filePath),
+          size: stats.size,
+          createdAt: stats.birthtime,
+          updatedAt: stats.mtime,
+        };
+      }),
+    );
+
+    return { canceled: false, files };
+  });
+
   ipcMain.handle("files:save", async (_, options) => {
     const result = await dialog.showSaveDialog({
       defaultPath: options.defaultName,

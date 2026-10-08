@@ -1,10 +1,14 @@
-import { app, BrowserWindow, net, protocol } from "electron";
+import { app, BrowserWindow, nativeTheme, net, protocol } from "electron";
 import path from "path";
 import { pathToFileURL } from "url";
 import { registerFileHandlers } from "./ipc/files";
 import { ensureDataDirs, registerDirHandlers } from "./ipc/dirs";
+import { registerBackendHandlers, startBackend, stopBackend } from "./backend";
 
 app.setName("Brain-Docs");
+// No Windows, sem um AppUserModelID próprio a barra de tarefas agrupa a janela
+// sob o "Electron" genérico e pode ignorar o ícone dela.
+app.setAppUserModelId("br.com.braindocs.app");
 
 // BUG-UI-2: com `loadFile` a página roda em file:// e o navegador manda
 // `Origin: null`, que o CORS do backend recusa -- o app empacotado não
@@ -37,10 +41,22 @@ const registerAppProtocol = () => {
   });
 };
 
+// Ícone do aplicativo (janela, barra de tarefas, Alt+Tab). Gerado por
+// `scripts/gerar_icone.py` a partir da logo; mora em `build/`, que o
+// electron-builder também lê quando o instalador existir.
+const iconPath = () =>
+  path.join(import.meta.dirname, "../build", process.platform === "win32" ? "icon.ico" : "icon.png");
+
 const createWindow = () => {
   const window = new BrowserWindow({
     width: 1280,
     height: 720,
+    icon: iconPath(),
+    // Cor da janela antes de a página pintar: sem isso o tema escuro abre com
+    // um clarão branco. Aproxima o fundo do tema que a interface vai escolher
+    // (a escolha do usuário fica no localStorage do renderer, que o processo
+    // principal não lê; o fallback é o tema do sistema).
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#212322" : "#f2f2f2",
 
     webPreferences: {
       preload: path.join(import.meta.dirname, "preload.cjs"),
@@ -58,11 +74,20 @@ const createWindow = () => {
   window.menuBarVisible = false;
 };
 
+// Encerra o uvicorn (e a árvore de processos dele) junto com o app. `quit` cobre
+// o fechamento normal; `exit` é a rede de proteção para saídas que o pulam.
+app.on("before-quit", stopBackend);
+process.on("exit", stopBackend);
+
 app.whenReady().then(async () => {
   registerAppProtocol();
   registerFileHandlers();
   registerDirHandlers();
+  registerBackendHandlers();
   await ensureDataDirs();
 
+  // Sem `await`: o backend leva ~30 s para importar o stack de IA e a janela
+  // não precisa esperar -- a tela mostra "Iniciando" e passa a "Online" sozinha.
+  void startBackend();
   createWindow();
 });

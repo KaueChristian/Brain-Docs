@@ -67,4 +67,7 @@ if __name__ == "__main__":
     print("Iniciando Brain-Docs Server")
     print("====================================================")
     print("Lembre-se de certificar-se que o serviço do Ollama está rodando localmente na máquina: `ollama pull qwen2.5:7b` e `ollama pull nomic-embed-text`")
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    # 127.0.0.1, não 0.0.0.0: sem autenticação (GOV-2 removido), escutar em todas as
+    # interfaces abriria a API para a rede local. O app Electron sobe o backend
+    # sozinho (frontend/electron/backend.ts); este modo é para desenvolver o backend.
+    uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)

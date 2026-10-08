@@ -4,6 +4,22 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Brain-Docs</title>
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <!-- Aplica o tema ANTES da primeira pintura (evita o clarão branco no tema
+         escuro). Mesma regra de `context/ThemeContext.tsx`: escolha salva do
+         usuário; sem escolha, o tema do sistema. -->
+    <script>
+      (function () {
+        var tema = null;
+        try { tema = localStorage.getItem("brain-docs:tema"); } catch (e) {}
+        if (tema !== "escuro" && tema !== "claro") {
+          tema = window.matchMedia("(prefers-color-scheme: dark)").matches ? "escuro" : "claro";
+        }
+        var raiz = document.documentElement;
+        raiz.classList.toggle("dark", tema === "escuro");
+        raiz.style.colorScheme = tema === "escuro" ? "dark" : "light";
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

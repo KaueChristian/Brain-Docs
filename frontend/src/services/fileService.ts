@@ -4,6 +4,7 @@ import type {
   SaveFileOptions,
   SaveFileResult,
   ShallowOpenFileResult,
+  ShallowOpenManyResult,
 } from "@/types/files";
 
 export const fileService = {
@@ -13,6 +14,10 @@ export const fileService = {
 
   shallowOpen(options?: OpenFileOptions): Promise<ShallowOpenFileResult> {
     return window.electron.files.shallowOpen(options);
+  },
+
+  shallowOpenMany(options?: OpenFileOptions): Promise<ShallowOpenManyResult> {
+    return window.electron.files.shallowOpenMany(options);
   },
 
   save(options: SaveFileOptions): Promise<SaveFileResult> {

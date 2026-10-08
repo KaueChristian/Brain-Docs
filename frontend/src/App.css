@@ -24,9 +24,13 @@
  *
  * Valores medidos nas capturas de referência da interface (set/2026): fundos em
  * cinza neutro, papel quente só no cartão da resposta, um único verde.
- * A interface é só clara; não há bloco `.dark` e nada alterna a classe.
+ * O tema claro é este bloco; o escuro é o `.dark` logo abaixo, que troca SÓ os
+ * valores. A classe `dark` vai no <html> (ver `context/ThemeContext.tsx` e o
+ * script do `index.html`, que a aplica antes da primeira pintura).
  */
 :root {
+  color-scheme: light;
+
   /* Painel central da conversa. */
   --background: #f2f2f2;
   --foreground: #201e1f;
@@ -52,6 +56,7 @@
   --accent-foreground: var(--foreground);
 
   --destructive: #b42318;
+  --destructive-foreground: #ffffff;
 
   /* Divisores entre regiões; campos usam `--input`. */
   --border: #cbcbc9;
@@ -74,6 +79,60 @@
      do projeto, declarado do mesmo jeito (variável + mapeamento abaixo). */
   --achado: #b45309;
   --achado-foreground: #fffaf3;
+
+  /* A logo: a única peça que pode se destacar do resto. No claro é a tinta do
+     texto; no escuro, um verde-gelo claro (ver `.dark`). */
+  --marca: var(--foreground);
+}
+
+/*
+ * Tema escuro: suave de propósito. Nada de preto nem de branco puros — fundo em
+ * cinza-esverdeado escuro, texto em branco quente (contraste ~10,8:1 contra ~15
+ * que um branco puro daria) — e os mesmos papéis de superfície do tema claro:
+ * a barra lateral é a mais funda, o painel fica no meio e o cartão da resposta
+ * sobe um degrau. O verde da marca clareia (o #2f6a5a do claro apagaria em
+ * texto sobre fundo escuro) e continua sendo o único acento; `--achado` segue
+ * como a única outra cor. Contrastes conferidos (WCAG): texto ≥ 9,7:1,
+ * `muted-foreground` ≥ 5:1 em todas as superfícies, verde como texto ≥ 6:1.
+ */
+.dark {
+  color-scheme: dark;
+
+  --background: #212322;
+  --foreground: #d6d5d1;
+
+  --card: #292b2a;
+  --card-foreground: var(--foreground);
+  --popover: #2c2e2d;
+  --popover-foreground: var(--foreground);
+
+  --primary: #7db3a1;
+  --primary-foreground: #14221e;
+
+  /* Balão do usuário e rodapé do campo: um degrau acima do painel (no claro
+     são um degrau abaixo — no escuro a superfície "elevada" é a mais clara). */
+  --secondary: #2a2c2b;
+  --secondary-foreground: var(--foreground);
+  --muted: #262827;
+  --muted-foreground: #9a9a96;
+
+  --accent: #303332;
+  --accent-foreground: var(--foreground);
+
+  --destructive: #e5857a;
+  --destructive-foreground: #2a1210;
+
+  --border: #383b39;
+  --input: #3d403e;
+  --ring: #7db3a1;
+
+  --sidebar: #1a1c1b;
+  --sidebar-border: #2e312f;
+
+  --achado: #d9a35f;
+  --achado-foreground: #2a1c08;
+
+  --marca: #cfeadf;
 }
 
 @theme inline {
@@ -92,6 +151,7 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -107,6 +167,7 @@
 
   --color-achado: var(--achado);
   --color-achado-foreground: var(--achado-foreground);
+  --color-marca: var(--marca);
 
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
@@ -217,6 +278,19 @@
     0% { transform: scale(1); opacity: 0.55; }
     70%, 100% { transform: scale(2.6); opacity: 0; }
   }
+}
+
+/*
+ * Troca de tema: fade entre a tela de antes e a de depois (View Transitions, ver
+ * `comTransicao` em `context/ThemeProvider.tsx`). Curta e com a curva de ida e
+ * volta do resto da interface: a mudança é percebida, não esperada. Só `root`
+ * existe aqui — não há `view-transition-name` em nenhum outro elemento, então a
+ * página inteira faz um único cross-fade.
+ */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 320ms;
+  animation-timing-function: var(--ease-vai-volta);
 }
 
 @layer base {

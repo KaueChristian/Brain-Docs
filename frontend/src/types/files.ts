@@ -24,6 +24,21 @@ export interface ShallowOpenFileResult {
   updatedAt: Date;
 }
 
+export interface ShallowFileInfo {
+  filePath: string;
+  fileName: string;
+  extension: string;
+  size: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** Seleção de vários arquivos de uma vez (`canceled` ⇒ `files` vazio). */
+export interface ShallowOpenManyResult {
+  canceled: boolean;
+  files: ShallowFileInfo[];
+}
+
 export interface SaveFileOptions {
   content: string;
   defaultName?: string;

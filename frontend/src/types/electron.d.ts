@@ -4,15 +4,26 @@ import type {
   SaveFileOptions,
   SaveFileResult,
   ShallowOpenFileResult,
+  ShallowOpenManyResult,
 } from "./files";
 
 export {};
+
+/** Estado do backend gerenciado pelo processo principal (electron/backend.ts). */
+interface BackendInfo {
+  state: "starting" | "ready" | "failed" | "stopped";
+  owned: boolean;
+  message?: string;
+  logPath?: string;
+}
 
 interface ElectronAPI {
   files: {
     open(options?: OpenFileOptions): Promise<OpenFileResult>;
     
     shallowOpen(options?: OpenFileOptions): Promise<ShallowOpenFileResult>;
+
+    shallowOpenMany(options?: OpenFileOptions): Promise<ShallowOpenManyResult>;
 
     save(options: SaveFileOptions): Promise<SaveFileResult>;
 
@@ -43,6 +54,10 @@ interface ElectronAPI {
     auditDocsDir(auditId: string):  Promise<string>;
 
     generalDataPath():  Promise<string>;
+  };
+
+  backend: {
+    status(): Promise<BackendInfo>;
   };
 }
 

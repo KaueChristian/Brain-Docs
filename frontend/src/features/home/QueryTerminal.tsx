@@ -35,7 +35,7 @@ export const QueryTerminal = () => {
   const { setAuditsResumed } = useAuditsResumed();
   const { aberta, alternar } = useSidebar();
   const navigate = useNavigate();
-  const { status, info } = useStatusBackend();
+  const { status, info, detalhe } = useStatusBackend();
   const usuario = useUsuario();
 
   const [inputMessage, setInputMessage] = useState("");
@@ -238,7 +238,7 @@ export const QueryTerminal = () => {
                 {info.llm} · {info.embeddings}
               </p>
             )}
-            <StatusMotor status={status} modelo={info?.llm} />
+            <StatusMotor status={status} modelo={info?.llm} detalhe={detalhe} />
           </div>
         </div>
       </header>
@@ -356,6 +356,11 @@ const STATUS: Record<StatusBackend, { rotulo: string; ponto: string; caixa: stri
     ponto: "bg-destructive",
     caixa: "border-destructive/30 bg-destructive/10 text-destructive",
   },
+  iniciando: {
+    rotulo: "Iniciando",
+    ponto: "bg-muted-foreground/50 animate-pulse",
+    caixa: "border-border bg-card/70 text-muted-foreground",
+  },
   verificando: {
     rotulo: "Verificando",
     ponto: "bg-muted-foreground/50",
@@ -364,14 +369,23 @@ const STATUS: Record<StatusBackend, { rotulo: string; ponto: string; caixa: stri
 };
 
 /** Estado real do backend local (`/api/status`), não um "online" fixo na tela. */
-const StatusMotor = ({ status, modelo }: { status: StatusBackend; modelo?: string }) => {
+const StatusMotor = ({
+  status,
+  modelo,
+  detalhe,
+}: {
+  status: StatusBackend;
+  modelo?: string;
+  detalhe?: string;
+}) => {
   const { rotulo, ponto, caixa } = STATUS[status];
+  const dica = detalhe ?? `Backend em ${API_BASE_URL}${modelo ? ` · modelo ${modelo}` : ""}`;
 
   return (
     <Badge
       variant="outline"
       role="status"
-      title={`Backend em ${API_BASE_URL}${modelo ? ` · modelo ${modelo}` : ""}`}
+      title={dica}
       className={cn(
         "rotulo h-[26px] gap-2 rounded-md px-3 text-[10px] font-medium tracking-[0.12em]",
         "transition-colors duration-300",

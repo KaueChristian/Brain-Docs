@@ -6,6 +6,9 @@ contextBridge.exposeInMainWorld("electron", {
 
     shallowOpen: (options = {}) => ipcRenderer.invoke("files:shallowOpen", options),
 
+    shallowOpenMany: (options = {}) =>
+      ipcRenderer.invoke("files:shallowOpenMany", options),
+
     save: (options: {
       content: string;
       defaultName?: string;
@@ -49,5 +52,8 @@ contextBridge.exposeInMainWorld("electron", {
       ipcRenderer.invoke("dirs:auditDocsDir", auditId),
 
     generalDataPath: () => ipcRenderer.invoke("dirs:generalDataPath"),
+  },
+  backend: {
+    status: () => ipcRenderer.invoke("backend:status"),
   },
 });

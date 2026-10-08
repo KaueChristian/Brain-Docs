@@ -4,9 +4,11 @@ import {
   AlertCircle,
   File,
   HelpCircle,
+  Moon,
   PanelLeftClose,
   Plus,
   Settings,
+  Sun,
   Table2,
   Upload,
   User,
@@ -16,25 +18,20 @@ import { Link } from "react-router-dom";
 import { cn } from "cn";
 import { NewAuditDialog } from "./home/NewAuditDialog";
 import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
 import { Marca } from "@/components/Marca";
 import { useLoadedDocs } from "@/context/LoadedDocsContext";
 import { useCurrentAudit } from "@/context/CurrentAuditContext";
 import { useSidebar } from "@/context/SidebarContext";
 import { useUsuario } from "@/hooks/useUsuario";
-import { fileService } from "@/services/fileService";
-import type { AuditDoc, AuditMeta } from "@/types/audit";
-import { dirService } from "@/services/dirService";
-import {
-  apiService,
-  IngestCancelledError,
-  IngestFailedError,
-  INGEST_EXTENSIONS,
-} from "@/services/apiService";
+import { useTema } from "@/context/themeContext";
+import type { AuditDoc } from "@/types/audit";
+import { apiService } from "@/services/apiService";
 import { esquecerDocumentoNasAuditorias } from "@/services/documentService";
 import { marcarFonteRemovida } from "./home/historico";
 import { DocumentoImportado } from "./DocumentoImportado";
-import { useRef, useState } from "react";
+import { ImportacaoEmCurso } from "./ImportacaoEmCurso";
+import { mensagemDeFalha, useImportacao } from "./useImportacao";
+import { useState } from "react";
 
 export const SideBar = () => {
   const { aberta, alternar } = useSidebar();
@@ -42,17 +39,11 @@ export const SideBar = () => {
   const { auditsResumed, setAuditsResumed } = useAuditsResumed();
   const { loadedDocs, setLoadedDocs } = useLoadedDocs();
   const usuario = useUsuario();
+  const { tema, alternar: alternarTema } = useTema();
 
   const { setOpenDoc } = useOpenDoc();
 
-  const [importando, setImportando] = useState<string>();
-  const [cancelando, setCancelando] = useState(false);
   const [removendo, setRemovendo] = useState<string>();
-  const [importError, setImportError] = useState<string>();
-  // O pedido de cancelamento pode chegar ao backend antes de a indexação
-  // começar; nesse caso a importação termina "com sucesso" e esta marca avisa
-  // `importar` de que o arquivo precisa ser removido em seguida.
-  const cancelouRef = useRef(false);
 
   /**
    * Reflete na tela o desaparecimento de um documento do acervo: listas de
@@ -82,104 +73,19 @@ export const SideBar = () => {
     setOpenDoc((aberto) => (aberto?.name === nome ? undefined : aberto));
   };
 
-  const importar = async () => {
-    if (!currentAudit) return;
-    const auditId = currentAudit.meta.id;
-
-    const result = await fileService.shallowOpen({
-      filters: [{ name: "Documentos e planilhas", extensions: INGEST_EXTENSIONS }],
-    });
-
-    if (result.canceled || !result.filePath) return;
-
-    const fileName = result.fileName || result.filePath;
-    cancelouRef.current = false;
-    setCancelando(false);
-    setImportError(undefined);
-    setImportando(fileName);
-    try {
-      const ingestao = await apiService.ingest(result.filePath, fileName);
-
-      if (cancelouRef.current) {
-        await apiService.removerDocumento(fileName);
-        await aplicarRemocao(fileName);
-        return;
-      }
-
-      const auditDoc: AuditDoc = {
-        id: crypto.randomUUID(),
-        name: result.fileName || "",
-        ...(extensao(fileName) === "pdf" && ingestao.pages_processed
-          ? { paginas: ingestao.pages_processed }
-          : {}),
-      };
-
-      const metaPath = await dirService.auditMetaPath(auditId);
-      const docsPath = await dirService.auditDocsPath(auditId);
-
-      const docs: AuditDoc[] = JSON.parse(await fileService.read(docsPath));
-      // Reimportar o mesmo nome substitui a entrada: o índice é por nome de
-      // arquivo, então duas entradas apontariam para o mesmo documento e
-      // remover uma deixaria a outra sem nada por trás.
-      const jaListado = docs.findIndex((d) => d.name === auditDoc.name);
-      if (jaListado >= 0) docs[jaListado] = { ...auditDoc, id: docs[jaListado].id };
-      else docs.push(auditDoc);
-      await fileService.write(docsPath, JSON.stringify(docs));
-
-      const meta: AuditMeta = JSON.parse(await fileService.read(metaPath));
-      meta.docs = docs.length;
-      await fileService.write(metaPath, JSON.stringify(meta));
-
-      // Atualiza a auditoria aberta e a contagem na lista; antes a lista
-      // continuava mostrando "00 docs" até o app ser reaberto.
-      setCurrentAudit((atual) =>
-        atual?.meta.id === auditId
-          ? { ...atual, docs, meta: { ...atual.meta, docs: docs.length } }
-          : atual,
-      );
-      setAuditsResumed((lista) =>
-        lista.map((a) => (a.id === auditId ? { ...a, docs: docs.length } : a)),
-      );
-    } catch (err: unknown) {
-      if (err instanceof IngestCancelledError) {
-        // O backend purgou o que havia entrado; uma entrada antiga de mesmo
-        // nome (reimportação) ficaria apontando para um documento que não existe.
-        await aplicarRemocao(fileName).catch(console.error);
-      } else {
-        console.error(err);
-        if (err instanceof IngestFailedError) await aplicarRemocao(fileName).catch(console.error);
-        setImportError(`${fileName}: ${(err as Error).message}`);
-      }
-    } finally {
-      setImportando(undefined);
-      setCancelando(false);
-    }
-  };
-
-  const cancelarImportacao = async () => {
-    if (!importando || cancelando) return;
-    const nome = importando;
-    cancelouRef.current = true;
-    setCancelando(true);
-    try {
-      // Só responde depois que a indexação parou e o que ela gravou foi apagado.
-      await apiService.removerDocumento(nome);
-    } catch (err: unknown) {
-      cancelouRef.current = false;
-      setCancelando(false);
-      setImportError(`Não foi possível cancelar ${nome}: ${mensagemDeFalha(err)}`);
-    }
-  };
+  const { fila, erros, importar, cancelar, registrarErro, limparErros } = useImportacao({ aplicarRemocao });
+  // A fila é global (sobrevive à troca de auditoria); cada auditoria mostra os seus.
+  const filaAqui = fila.filter((i) => i.auditId === currentAudit?.meta.id);
 
   const removerDocumento = async (doc: AuditDoc) => {
-    setImportError(undefined);
+    limparErros();
     setRemovendo(doc.name);
     try {
       await apiService.removerDocumento(doc.name);
       await aplicarRemocao(doc.name);
     } catch (err: unknown) {
       console.error(err);
-      setImportError(`Não foi possível remover ${doc.name}: ${mensagemDeFalha(err)}`);
+      registrarErro(`Não foi possível remover ${doc.name}: ${mensagemDeFalha(err)}`);
     } finally {
       setRemovendo(undefined);
     }
@@ -310,8 +216,7 @@ export const SideBar = () => {
               <Button
                 variant="ghost"
                 size="xs"
-                disabled={!!importando}
-                onClick={importar}
+                onClick={() => importar(currentAudit.meta.id)}
                 className="-mr-2 h-6 gap-2 font-heading text-[14.5px] font-semibold text-primary hover:bg-primary/[0.07] hover:text-primary [&_svg:not([class*=size-])]:size-[13px]"
               >
                 <Upload />
@@ -319,16 +224,22 @@ export const SideBar = () => {
               </Button>
             </div>
 
-            {importError && (
+            {erros.length > 0 && (
               <div
                 role="alert"
                 className="mt-3 flex shrink-0 items-start gap-2 rounded-sm border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs text-destructive animate-surgir"
               >
                 <AlertCircle className="mt-px size-3.5 shrink-0" />
-                <p className="min-w-0 flex-1 break-words leading-snug">{importError}</p>
+                <ul className="flex min-w-0 flex-1 flex-col gap-1">
+                  {erros.map((erro, i) => (
+                    <li key={i} className="break-words leading-snug">
+                      {erro}
+                    </li>
+                  ))}
+                </ul>
                 <button
                   type="button"
-                  onClick={() => setImportError(undefined)}
+                  onClick={limparErros}
                   aria-label="Fechar aviso"
                   className="shrink-0 cursor-pointer rounded-sm hover:bg-destructive/10"
                 >
@@ -357,44 +268,21 @@ export const SideBar = () => {
                 </li>
               ))}
 
-              {importando && (
-                <li className="animate-surgir" aria-live="polite">
-                  <div className="flex flex-col gap-2 rounded-sm border border-dashed bg-background/60 px-3 py-2.5">
-                    <div className="flex items-center gap-2.5">
-                      <IconeArquivo nome={importando} />
-                      <span className="min-w-0 flex-1 truncate text-[13.1px]">{importando}</span>
-                    </div>
-                    <div className="flex items-center gap-2.5">
-                      <Progress
-                        value={null}
-                        aria-label={cancelando ? `Cancelando ${importando}` : `Indexando ${importando}`}
-                        className="flex-1 flex-nowrap gap-0"
-                        indicatorClassName="w-2/5 animate-indeterminado"
-                      />
-                      <span className="rotulo text-muted-foreground">
-                        {cancelando ? "cancelando" : "indexando"}
-                      </span>
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        disabled={cancelando}
-                        onClick={cancelarImportacao}
-                        title="Cancelar a importação e descartar o que já foi indexado"
-                        className="-mr-1.5 h-5 px-1.5 text-[12px] hover:bg-destructive/10 hover:text-destructive"
-                      >
-                        <X />
-                        Cancelar
-                      </Button>
-                    </div>
-                  </div>
+              {filaAqui.map((item) => (
+                <li key={item.id} className="animate-surgir">
+                  <ImportacaoEmCurso
+                    item={item}
+                    icone={<IconeArquivo nome={item.nome} />}
+                    onCancelar={() => cancelar(item)}
+                  />
                 </li>
-              )}
+              ))}
             </ul>
 
             <p className="mt-2.5 shrink-0 font-mono text-[10px] leading-[1.45] text-muted-foreground">
-              {currentAudit.docs.length === 0 && !importando
-                ? "PDF e TXT entram na busca documental; CSV e JSON, no cálculo sobre dados. A busca consulta todo o acervo indexado, não só o que foi importado aqui."
-                : "A ingestão pode levar de segundos a minutos conforme o tamanho e o tipo do arquivo."}
+              {currentAudit.docs.length === 0 && filaAqui.length === 0
+                ? "PDF e TXT entram na busca documental; CSV e JSON, no cálculo sobre dados. Dá para escolher vários arquivos de uma vez. A busca consulta todo o acervo indexado, não só o que foi importado aqui."
+                : "Os arquivos são indexados um por vez, e a ingestão pode levar de segundos a minutos conforme o tamanho e o tipo."}
             </p>
           </section>
         )}
@@ -409,6 +297,15 @@ export const SideBar = () => {
           <Button variant="ghost" size="icon-sm" title="Ajuda" aria-label="Ajuda">
             <HelpCircle />
           </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={alternarTema}
+            title={tema === "escuro" ? "Mudar para o tema claro" : "Mudar para o tema escuro"}
+            aria-label={tema === "escuro" ? "Mudar para o tema claro" : "Mudar para o tema escuro"}
+          >
+            {tema === "escuro" ? <Sun /> : <Moon />}
+          </Button>
           <span className="rotulo ml-auto truncate text-muted-foreground">{usuario}</span>
         </footer>
       </div>
@@ -417,10 +314,6 @@ export const SideBar = () => {
 };
 
 const TABULARES = ["csv", "json"];
-
-/** Falha de rede vira instrução; as demais mantêm a mensagem do backend. */
-const mensagemDeFalha = (err: unknown) =>
-  err instanceof TypeError ? "o backend não respondeu. Confira se o servidor está rodando." : (err as Error).message;
 
 const extensao = (nome: string) => nome.split(".").pop()?.toLowerCase() ?? "";
 

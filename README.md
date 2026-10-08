@@ -43,7 +43,7 @@ Parsers responsáveis por preparar os documentos para vetorização no ChromaDB:
 
 ### 2. Front-End (React / Vite / TypeScript)
 
-- `frontend/electron/`: Arquivos de geração do código responsável por executar o app com Electron.
+- `frontend/electron/`: processo principal do Electron. `main.ts` abre a janela; `backend.ts` sobe, vigia e encerra o uvicorn (ver §8 do `PROJECT_CONTEXT.md`, 02/10/2026).
 - `frontend/src/`: Código fonte da aplicação.
 - `frontend/src/components`: Componentes de UI reutilizáveis. `components/ui/` guarda os componentes do **shadcn** (estilo `base-vega`, sobre o Base UI); o que não é shadcn (ex.: `Marca.tsx`) fica fora dessa pasta.
 - `frontend/src/context`: Contextos, Providers e Hooks de informações globais.
@@ -125,7 +125,7 @@ ollama pull nomic-embed-text
    LANGCHAIN_API_KEY=sua_api_key_aqui
    ```
 
-2. Crie e ative o ambiente virtual, instale as dependências e rode o servidor:
+2. Crie e ative o ambiente virtual e instale as dependências:
    ```bash
    # Criar e ativar o ambiente virtual
    python -m venv venv
@@ -134,17 +134,20 @@ ollama pull nomic-embed-text
    # Instalar as dependências (leves + pesadas: PyTorch, docTR, OpenCV)
    pip install -r backend/requirements-light.txt
    pip install -r backend/requirements-heavy.txt
-
-   # Rodar o servidor FastAPI
-   cd backend
-   uvicorn main:app --host 0.0.0.0 --port 8000 --reload
    ```
+
+   **Você não precisa subir o servidor à mão.** O app Electron inicia o backend sozinho (ver Passo 2) e o encerra ao fechar. O log fica em `%APPDATA%\Brain-Docs\logs\backend.log`. Só rode o `uvicorn` manualmente se for **desenvolver o backend** (com `--reload`); se já houver um Brain-Docs respondendo na porta 8000, o app o usa e não o encerra:
+
+   ```bash
+   cd backend
+   ..\venv\Scripts\python -m uvicorn main:app --host 127.0.0.1 --port 8000 --reload
+   ```
+
+   > Use `127.0.0.1`, não `0.0.0.0`: a autenticação foi removida, então escutar em todas as interfaces expõe a API à rede local.
 
    O banco SQLite (`data/braindocs.db`) e suas tabelas são criados automaticamente no primeiro start — nenhum setup de banco é necessário.
 
 ### Passo 2: Executando o Front-End
-
-Abra uma **segunda** aba do terminal:
 
 ```bash
 cd frontend
@@ -153,7 +156,9 @@ npm run build    # somente na primeira vez ou quando houver mudanças fora do /s
 npm run dev
 ```
 
-Isso abrirá uma janela com a aplicação rodando.
+Isso abre a janela do app **e inicia o backend** (`venv\Scripts\python.exe -m uvicorn`, em `backend/`). O selo no topo da conversa mostra **Iniciando** enquanto o backend importa o stack de IA (de ~5 s com cache quente a ~1 min na primeira vez) e passa a **Online** sozinho. Se ele não subir, o selo fica **Offline** e a dica do selo diz o motivo (Python do venv ausente, porta 8000 ocupada, queda do processo).
+
+O **Ollama continua sendo pré-requisito manual**: precisa estar rodando, com os dois modelos baixados. Variáveis de ambiente do app: `BRAIN_DOCS_PYTHON` (outro interpretador Python) e `BRAIN_DOCS_NO_BACKEND=true` (o app não gerencia o backend).
 
 > O front-end também estará disponível em `http://localhost:5173` e se comunicará com o back-end rodando por padrão em `http://localhost:8000`.
 
@@ -168,17 +173,26 @@ Isso abrirá uma janela com a aplicação rodando.
    - **CSV / JSON** → salvo em `data/structured/` para o agente Pandas.
 4. Após o retorno de sucesso, use o **Terminal de Consulta** para fazer perguntas. O agente ReAct decide automaticamente se busca nos documentos textuais (RAG), executa cálculos com o DataFrame das planilhas, ou se atua em modo híbrido comparando os dois.
 
----
+#### Importar vários arquivos
 
-## 🧪 Rodando os Testes
+- O botão **Importar** abre o seletor com **múltipla seleção** (Ctrl/Shift). Os arquivos entram numa fila e são indexados **um por vez**; dá para acrescentar mais enquanto a fila roda. Cada item pode ser cancelado (ou tirado da fila, se ainda estiver esperando). Dois arquivos de mesmo nome não entram na mesma fila.
 
-O projeto possui diferentes suítes de testes automatizados para validar a ingestão de documentos, o pipeline condicional de OCR e a inteligência de roteamento do chat.
+#### Tema claro e escuro
+
+- O botão de sol/lua no rodapé da barra lateral alterna o tema. Enquanto você não escolher, a interface acompanha o tema do Windows; depois da escolha, ela é lembrada. A troca é um fade curto (320 ms); com "reduzir animações" ligado no Windows, ela é instantânea.
+- O ícone do aplicativo vem de `frontend/build/icon.ico`. Para trocar a logo, substitua `frontend/build/logo_origem.png` e rode `venv\Scripts\python.exe frontend\scripts\gerar_icone.py`.
+
 #### Cancelar uma importação e remover documentos
 
 - **Cancelar:** enquanto um arquivo está sendo indexado, o botão **Cancelar** no item "indexando" interrompe o processo e descarta tudo o que já tinha entrado. Um arquivo só passa a valer nas respostas quando a indexação termina por inteiro.
 - **Remover:** passe o cursor sobre um documento em "Importados aqui" e clique na lixeira. A remoção apaga o arquivo do índice (vetores, trechos e coordenadas), a cópia em `data/raw_pdfs/` (ou `data/structured/`) e a entrada de **todas** as auditorias que o listam. Pareceres que se apoiaram nele continuam na tela, marcados como "fonte removida", mas deixam de ser enviados ao modelo como histórico.
 - Se o backend cair no meio de uma indexação, o arquivo incompleto é descartado automaticamente na próxima inicialização.
 
+---
+
+## 🧪 Rodando os Testes
+
+O projeto possui diferentes suítes de testes automatizados para validar a ingestão de documentos, o pipeline condicional de OCR e a inteligência de roteamento do chat.
 
 Para rodar todos os testes, execute a partir do diretório `backend`:
 
