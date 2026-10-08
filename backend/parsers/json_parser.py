@@ -22,7 +22,7 @@ class JSONAgent(BaseParser):
         self.file_stream = file.file
         self.filename = file.filename
 
-    def process(self):
+    def process(self, verificar=None):
         docs = []
 
         try:

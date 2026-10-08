@@ -105,6 +105,7 @@ data/structured/
 # bancos de vetores RAG locais (tamanho massivo e re-indexável)
 data/chromadb_store/
 data/parent_store/
+data/ingest_journal/
 data/cache/
 # coordenadas das palavras (ING-9) — regeradas na ingestão
 data/coords_store/

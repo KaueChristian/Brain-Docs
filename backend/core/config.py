@@ -49,6 +49,13 @@ class Settings:
     PARENT_STORE_DIR = os.getenv("PARENT_STORE_DIR", "../data/parent_store")
     # ING-9: caixas das palavras, base do destaque visual da citacao.
     COORD_STORE_DIR = os.getenv("COORD_STORE_DIR", "../data/coords_store")
+    # Diario de indexacoes em curso: uma marca por arquivo, apagada so quando o
+    # indice daquele arquivo esta consistente (concluido ou limpo). Uma marca
+    # que sobrevive a queda do processo diz, na proxima subida, o que purgar.
+    INGEST_JOURNAL_DIR = os.getenv("INGEST_JOURNAL_DIR", "../data/ingest_journal")
+    # Quanto a remocao espera a indexacao cancelada parar (ela para entre
+    # paginas/lotes, nao no meio de uma chamada ao modelo de OCR/embedding).
+    INGEST_CANCEL_TIMEOUT = float(os.getenv("INGEST_CANCEL_TIMEOUT", "180"))
 
     # CHK-1: a partir da Etapa 1 estes valores estao em TOKENS, nao em
     # caracteres -- o splitter usa `count_tokens` como length_function. Os

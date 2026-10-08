@@ -15,6 +15,7 @@ import { API_BASE_URL, apiService } from "@/services/apiService";
 import { useStatusBackend, type StatusBackend } from "@/hooks/useStatusBackend";
 import { useUsuario } from "@/hooks/useUsuario";
 import { avancarTrilha, encerrarTrilha, type EtapaViva } from "./trilha";
+import { historicoParaBackend } from "./historico";
 import {
   MensagemAviso,
   MensagemErro,
@@ -131,12 +132,8 @@ export const QueryTerminal = () => {
       // Mesmo histórico de antes, inclusive a pergunta atual (duplicação
       // registrada no §6 do PROJECT_CONTEXT, não alterada aqui). Só o `aviso`,
       // que é nota local da tela, fica de fora.
-      const historyPayload: AuditMessage[] = [...audit.contents, userMsg]
-        .filter((m) => m.role !== "aviso")
-        .map((m) => ({
-          role: m.role === "ai" ? "ai" : "user",
-          content: m.content,
-        }));
+      // Pareceres que se apoiaram em documento depois removido ficam fora.
+      const historyPayload = historicoParaBackend([...audit.contents, userMsg]);
 
       const answer = await apiService.chatStream(trimmedMessage, historyPayload, {
         signal: controle.signal,

@@ -21,3 +21,4 @@ def pastas_de_dados_temporarias(tmp_path, monkeypatch):
     """
     monkeypatch.setattr(settings, "DATA_DIR", str(tmp_path / "raw_pdfs"))
     monkeypatch.setattr(settings, "STRUCTURED_DATA_DIR", str(tmp_path / "structured"))
+    monkeypatch.setattr(settings, "INGEST_JOURNAL_DIR", str(tmp_path / "ingest_journal"))

@@ -16,7 +16,8 @@ class TXTAgent(BaseParser):
         self.file_stream = file.file
         self.filename = file.filename
 
-    def process(self):
+    def process(self, verificar=None):
+        verificar = verificar or (lambda: None)
         try:
             self.file_stream.seek(0)
             texto = ler_texto(self.file_stream)
@@ -36,18 +37,18 @@ class TXTAgent(BaseParser):
                 "pages_processed": 0,
             }
 
+        verificar()
         retriever = get_parent_document_retriever()
 
-        try:
-            delete_file_from_retriever(retriever, self.filename)
-        except Exception as e:
-            print(f"Erro ao limpar registros anteriores de {self.filename}: {e}")
+        delete_file_from_retriever(retriever, self.filename)
 
         documentos_pai = construir_documentos_pai_de_texto(texto, self.filename)
 
         batch_size = 4
         for i in range(0, len(documentos_pai), batch_size):
+            verificar()
             retriever.add_documents(documentos_pai[i:i + batch_size])
+        verificar()
 
         self.docs_with_metadata = documentos_pai
 

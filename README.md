@@ -173,6 +173,12 @@ Isso abrirá uma janela com a aplicação rodando.
 ## 🧪 Rodando os Testes
 
 O projeto possui diferentes suítes de testes automatizados para validar a ingestão de documentos, o pipeline condicional de OCR e a inteligência de roteamento do chat.
+#### Cancelar uma importação e remover documentos
+
+- **Cancelar:** enquanto um arquivo está sendo indexado, o botão **Cancelar** no item "indexando" interrompe o processo e descarta tudo o que já tinha entrado. Um arquivo só passa a valer nas respostas quando a indexação termina por inteiro.
+- **Remover:** passe o cursor sobre um documento em "Importados aqui" e clique na lixeira. A remoção apaga o arquivo do índice (vetores, trechos e coordenadas), a cópia em `data/raw_pdfs/` (ou `data/structured/`) e a entrada de **todas** as auditorias que o listam. Pareceres que se apoiaram nele continuam na tela, marcados como "fonte removida", mas deixam de ser enviados ao modelo como histórico.
+- Se o backend cair no meio de uma indexação, o arquivo incompleto é descartado automaticamente na próxima inicialização.
+
 
 Para rodar todos os testes, execute a partir do diretório `backend`:
 

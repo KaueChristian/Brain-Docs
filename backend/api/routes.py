@@ -1,6 +1,6 @@
 import time
 import os
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
 from fastapi.responses import StreamingResponse
 
 from api.models import ChatRequest, ChatResponse, ChatMessage, SourceItem
@@ -12,6 +12,9 @@ from data_processing.vector_ops import (
     retrieve_relevant_documents,
     invalidate_bm25_cache
 )
+from data_processing import ingest_control
+from data_processing.document_ops import remover_documento
+from data_processing.ingest_control import IngestCancelled, IngestEmAndamento
 from data_processing.token_utils import count_tokens
 from data_processing.pandas_calc import save_structured_file, get_pandas_audit_agent, run_tabular_query, get_all_dataframes
 from ai_engine.llm_client import get_llm
@@ -94,6 +97,66 @@ def montar_contexto(docs, sources):
 
     return "\n\n---\n\n".join(partes), usadas
 
+def _indexar_arquivo(file: UploadFile, agent_class) -> dict:
+    """
+    Indexa um arquivo garantindo que NUNCA sobre um documento pela metade.
+
+    O indice e gravado em lotes, entao uma falha, um cancelamento ou uma queda
+    no meio deixa fatias de um arquivo incompleto -- que a busca passaria a usar
+    e que o modelo trataria como o documento inteiro. Por isso qualquer saida
+    que nao seja "indexou por completo" purga tudo do arquivo (indice,
+    coordenadas e a copia do upload) antes de devolver a resposta.
+    """
+    nome = file.filename
+    try:
+        with ingest_control.indexando(nome) as controle:
+            try:
+                agent = agent_class(file)
+                res = agent.process(controle.verificar)
+                res["filename"] = nome
+                if res.get("status") == "success":
+                    controle.verificar()
+                    controle.encerrar_limpo()
+                    return res
+                motivo = res
+            except IngestCancelled:
+                motivo = {
+                    "filename": nome,
+                    "status": "cancelled",
+                    "message": "Importacao cancelada; nada foi mantido no acervo.",
+                    "pages_processed": 0,
+                }
+            except Exception as e:
+                motivo = {
+                    "filename": nome,
+                    "status": "error",
+                    "message": f"Falha ao processar arquivo: {str(e)}",
+                    "pages_processed": 0,
+                }
+
+            # Chegou aqui: nao terminou. Purga ANTES de soltar a trava do nome e
+            # so entao declara o indice limpo; se a purga falhar o diario fica e
+            # a proxima subida do backend tenta de novo.
+            try:
+                remover_documento(nome)
+                controle.encerrar_limpo()
+            except Exception as e:
+                print(f"[ingest] Falha ao limpar '{nome}' apos importacao nao concluida: {e}")
+                motivo = {
+                    **motivo,
+                    "message": f"{motivo.get('message', '')} (a limpeza do que foi indexado falhou: {e})",
+                }
+            motivo.setdefault("filename", nome)
+            return motivo
+    except IngestEmAndamento:
+        return {
+            "filename": nome,
+            "status": "error",
+            "message": "Este arquivo ja esta sendo importado ou removido; aguarde terminar.",
+            "pages_processed": 0,
+        }
+
+
 @router.post("/ingest")
 def ingest_document(files: list[UploadFile] = File(...)):
     if not files or len(files) == 0:
@@ -133,21 +196,64 @@ def ingest_document(files: list[UploadFile] = File(...)):
             })
             continue
 
-        agent = agent_class(file)
-        try:
-            res = agent.process()
-            res["filename"] = file.filename
-            results.append(res)
-        except Exception as e:
-            results.append({
-                "filename": file.filename,
-                "status": "error",
-                "message": f"Falha ao processar arquivo: {str(e)}",
-                "pages_processed": 0
-            })
-            
+        results.append(_indexar_arquivo(file, agent_class))
+
+    # Depois de soltar a trava de cada arquivo: o BM25 reconstruido aqui ja ve o
+    # estado final (indexado por inteiro ou purgado), nunca o intermediario.
     invalidate_bm25_cache()
     return {"status": "success", "message": f"{len(files)} arquivos processados.", "results": results}
+
+
+@router.delete("/documents")
+def remover_documento_importado(filename: str = Query(..., min_length=1)):
+    """
+    Remove um documento do acervo -- inclusive cancelando a indexacao dele se
+    ainda estiver em curso.
+
+    A resposta so volta depois que a indexacao cancelada parou e o documento foi
+    apagado de todos os stores; 200 significa "nao ha mais rastro de `filename`".
+    Idempotente: remover um nome que nao existe tambem e 200 (com contadores
+    zerados), para a tela poder repetir a chamada depois de uma falha de rede.
+    """
+    nome = filename.strip()
+    if not nome:
+        raise HTTPException(status_code=422, detail="Nome de arquivo vazio.")
+
+    estava_indexando = ingest_control.solicitar_cancelamento(nome)
+    try:
+        with ingest_control.exclusivo(nome, settings.INGEST_CANCEL_TIMEOUT):
+            relatorio = remover_documento(nome)
+            ingest_control.limpar_diario(nome)
+    except TimeoutError:
+        raise HTTPException(
+            status_code=409,
+            detail="A importacao ainda esta parando. Tente remover novamente em instantes.",
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Falha ao remover '{nome}': {e}")
+
+    return {
+        "status": "success",
+        "filename": nome,
+        "indexacao_cancelada": estava_indexando,
+        **relatorio,
+    }
+
+
+@router.get("/documents")
+def listar_documentos_indexados():
+    """Arquivos presentes no indice (para conferir remocoes) e os ainda em indexacao."""
+    from data_processing.vector_ops import _store
+
+    nomes = set()
+    for key in list(_store.yield_keys()):
+        doc = _store.mget([key])[0]
+        if doc and (doc.metadata or {}).get("nome_arquivo"):
+            nomes.add(doc.metadata["nome_arquivo"])
+    return {
+        "indexados": sorted(nomes),
+        "em_indexacao": sorted(ingest_control.nomes_em_indexacao()),
+    }
 
 class RouteDecision(BaseModel):
     destination: Literal["TABULAR", "SEMANTIC", "HYBRID"]

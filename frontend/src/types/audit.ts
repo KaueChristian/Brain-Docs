@@ -26,6 +26,10 @@ export interface AuditMessage {
   trilha?: EtapaRegistrada[];
   /** Trechos entregues ao modelo como contexto (só em `ai`). */
   fontes?: FonteConsultada[];
+  /** Documentos citados em `fontes` que o usuário removeu do acervo depois do
+   *  parecer. O parecer fica na tela, mas deixa de ser reenviado ao modelo como
+   *  histórico (ver `historicoParaBackend`). */
+  docsRemovidos?: string[];
 }
 
 export interface AuditMeta {

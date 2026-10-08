@@ -99,6 +99,7 @@ export const MensagemParecer = ({
 }) => {
   const temFontes = !!mensagem.fontes && mensagem.fontes.length > 0;
   const temTrilha = !!mensagem.trilha && mensagem.trilha.length > 0;
+  const temRemovidos = !!mensagem.docsRemovidos && mensagem.docsRemovidos.length > 0;
   const painelRef = useRef<HTMLDivElement>(null);
 
   // A lista abre para baixo, possivelmente além da vista: ao fim da transição
@@ -117,11 +118,23 @@ export const MensagemParecer = ({
         <CardContent className={cn("block px-[22px] pt-[18px]", temFontes || temTrilha ? "pb-3.5" : "pb-[18px]")}>
           <AnswerMarkdown content={mensagem.content} />
         </CardContent>
+        {temRemovidos && (
+          <p
+            role="note"
+            className="flex items-start gap-2 border-t px-[22px] py-2.5 text-[12.5px] leading-snug text-muted-foreground"
+          >
+            <AlertTriangle className="mt-px size-3.5 shrink-0" />
+            <span>
+              Fonte removida do acervo: {mensagem.docsRemovidos!.join(", ")}. Este parecer não é mais enviado ao
+              modelo como histórico.
+            </span>
+          </p>
+        )}
         {(temFontes || temTrilha) && (
           <RodapeCartao>
             <Collapsible onOpenChange={aoAbrirTrilha}>
               <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
-                {temFontes && <FontesConsultadas fontes={mensagem.fontes!} />}
+                {temFontes && <FontesConsultadas fontes={mensagem.fontes!} removidos={mensagem.docsRemovidos} />}
                 {temTrilha && <TrilhaGatilho trilha={mensagem.trilha!} compacto={temFontes} />}
               </div>
               {temTrilha && <TrilhaPainel ref={painelRef} trilha={mensagem.trilha!} />}
@@ -215,7 +228,7 @@ export const RespostaEmConstrucao = ({
  * de fato está na Relação de Evidências do próprio parecer. Por isso o selo
  * ainda não abre o PDF — a navegação por página é a Etapa 4.
  */
-const FontesConsultadas = ({ fontes }: { fontes: FonteConsultada[] }) => {
+const FontesConsultadas = ({ fontes, removidos = [] }: { fontes: FonteConsultada[]; removidos?: string[] }) => {
   const porArquivo = new Map<string, Set<string>>();
   for (const f of fontes) {
     const paginas = porArquivo.get(f.arquivo) ?? new Set<string>();
@@ -253,7 +266,12 @@ const FontesConsultadas = ({ fontes }: { fontes: FonteConsultada[] }) => {
           <li key={arquivo} className="min-w-0 max-w-full">
             <Badge
               variant="outline"
-              className="h-6 max-w-full rounded-sm border-primary/35 bg-primary/[0.05] px-2.5 font-mono text-[11.5px] font-normal text-primary"
+              title={removidos.includes(arquivo) ? "Documento removido do acervo" : undefined}
+              className={cn(
+                "h-6 max-w-full rounded-sm border-primary/35 bg-primary/[0.05] px-2.5 font-mono text-[11.5px] font-normal text-primary",
+                removidos.includes(arquivo) &&
+                  "border-dashed border-muted-foreground/40 bg-transparent text-muted-foreground line-through",
+              )}
             >
               <span className="truncate">{arquivo}</span>
               {paginas.size > 0 && (

@@ -13,6 +13,7 @@ from langchain_chroma import Chroma
 from core.config import settings
 from data_processing.chunker import get_child_splitter
 from data_processing.coord_store import remover_coordenadas
+from data_processing.ingest_control import nomes_em_indexacao
 from ai_engine.llm_client import get_embeddings
 
 os.makedirs(settings.CHROMA_PERSIST_DIR, exist_ok=True)
@@ -105,41 +106,77 @@ def get_parent_document_retriever() -> ParentDocumentRetriever:
     
     return retriever
 
+def _pais_do_arquivo(docstore, filename: str) -> List[str]:
+    """
+    IDs dos documentos-pai gravados para `filename`, achados pelo proprio
+    docstore e nao pelos filhos. Um pai pode ficar sem nenhum filho no Chroma
+    (indexacao interrompida entre o lote de vetores e o de pais, ou filhos ja
+    apagados por uma remocao que falhou no meio); procurar so pelos filhos o
+    deixaria no disco, e o BM25 continuaria a recuperar o texto dele.
+    """
+    encontrados: List[str] = []
+    for key in list(docstore.yield_keys()):
+        doc = docstore.mget([key])[0]
+        if doc and (doc.metadata or {}).get("nome_arquivo") == filename:
+            encontrados.append(key)
+    return encontrados
+
+
+def purgar_indice(filename: str, vectorstore=None, docstore=None) -> dict:
+    """
+    Apaga TUDO que o indice guarda de `filename`: fatias filhas (Chroma),
+    documentos-pai (docstore) e caixas de coordenadas.
+
+    Serve a dois usos que precisam do mesmo resultado -- reindexar um arquivo
+    (limpar a versao anterior) e remover/cancelar um documento --, entao e uma
+    funcao so. Diferente da versao anterior, NAO engole excecao: uma purga que
+    falha em silencio deixa resto de documento no indice e quem chamou precisa
+    saber. Idempotente: rodar de novo sobre um arquivo ja limpo nao faz nada.
+
+    O que e apagado, e em que ordem, importa para quem busca durante a purga:
+    fatias primeiro (a busca densa deixa de achar o arquivo), depois os pais, e
+    o cache do BM25 por ultimo.
+    """
+    vectorstore = vectorstore if vectorstore is not None else get_vector_store()
+    docstore = docstore if docstore is not None else _store
+
+    pais = set(_pais_do_arquivo(docstore, filename))
+
+    ids = set()
+    achados = vectorstore.get(where={"nome_arquivo": filename})
+    ids.update(achados.get("ids") or [])
+    for m in achados.get("metadatas") or []:
+        if m and m.get("doc_id"):
+            pais.add(m["doc_id"])
+
+    # Filhos cujo metadado perdeu o nome mas que apontam para um pai do arquivo.
+    if pais:
+        por_pai = vectorstore.get(where={"doc_id": {"$in": sorted(pais)}})
+        ids.update(por_pai.get("ids") or [])
+
+    if ids:
+        print(f"[vector_ops] Removendo {len(ids)} fatias do arquivo '{filename}'...")
+        vectorstore.delete(ids=sorted(ids))
+    if pais:
+        print(f"[vector_ops] Removendo {len(pais)} documentos pais do store...")
+        docstore.mdelete(sorted(pais))
+
+    # ING-9: as coordenadas seguem os vetores. Deixar as caixas da versao
+    # anterior no disco faria o destaque visual apontar para o lugar errado
+    # depois de reindexar uma versao diferente do mesmo arquivo -- ou para um
+    # documento que o usuario ja removeu.
+    remover_coordenadas(filename)
+    invalidate_bm25_cache()
+
+    return {"fatias": len(ids), "pais": len(pais)}
+
+
 def delete_file_from_retriever(retriever, filename: str):
     """
-    Remove todos os registros (documentos filhos e pais) correspondentes 
-    ao nome do arquivo informado para evitar duplicidade na indexação.
+    Limpa a versao anterior de `filename` antes de reindexar. Mantida com a
+    assinatura antiga; o trabalho e de `purgar_indice`, que agora propaga erro.
     """
-    vectorstore = retriever.vectorstore
-    try:
-        # Busca fatias filhas filtrando por nome_arquivo nos metadados
-        results = vectorstore.get(where={"nome_arquivo": filename})
-        ids = results.get("ids", [])
-        metadatas = results.get("metadatas", [])
-        
-        if ids:
-            print(f"[vector_ops] Removendo {len(ids)} fatias anteriores do arquivo '{filename}'...")
-            
-            # Coleta os IDs únicos dos documentos pais correspondentes
-            parent_ids = list(set([m.get("doc_id") for m in metadatas if m and "doc_id" in m]))
-            
-            # Remove fatias filhas do ChromaDB
-            vectorstore.delete(ids=ids)
-            
-            # Remove documentos pais do persistent docstore
-            if parent_ids:
-                print(f"[vector_ops] Removendo {len(parent_ids)} documentos pais do store...")
-                retriever.docstore.mdelete(parent_ids)
-
-            # Invalida o cache BM25 para refletir a remoção
-            invalidate_bm25_cache()
-
-        # ING-9: as coordenadas seguem os vetores. Deixar as caixas da versao
-        # anterior no disco faria o destaque visual apontar para o lugar errado
-        # depois de reindexar uma versao diferente do mesmo arquivo.
-        remover_coordenadas(filename)
-    except Exception as e:
-        print(f"[vector_ops] Erro ao tentar remover registros do arquivo '{filename}': {e}")
+    return purgar_indice(filename, vectorstore=retriever.vectorstore, docstore=retriever.docstore)
 
 
 # =====================================================================
@@ -257,10 +294,12 @@ def detect_filename_mention(query: str) -> Optional[str]:
     keys = list(_store.yield_keys())
     all_filenames = set()
 
+    ocultos = nomes_em_indexacao()
     for k in keys:
         d = _store.mget([k])[0]
         if d and d.metadata and "nome_arquivo" in d.metadata:
-            all_filenames.add(d.metadata["nome_arquivo"])
+            if d.metadata["nome_arquivo"] not in ocultos:
+                all_filenames.add(d.metadata["nome_arquivo"])
 
     for fname in all_filenames:
         norm_fname = _normalize_str(fname)
@@ -314,6 +353,7 @@ def get_documents_by_page(page: int, filename: Optional[str] = None) -> List[Doc
     results = []
     keys = list(_store.yield_keys())
     norm_filter_file = _normalize_str(filename) if filename else None
+    ocultos = nomes_em_indexacao()
 
     for k in keys:
         d = _store.mget([k])[0]
@@ -322,6 +362,8 @@ def get_documents_by_page(page: int, filename: Optional[str] = None) -> List[Doc
 
         meta = d.metadata or {}
         doc_file = meta.get("nome_arquivo", "")
+        if doc_file in ocultos:
+            continue
         if norm_filter_file and norm_filter_file not in _normalize_str(doc_file):
             continue
 
@@ -368,6 +410,14 @@ def retrieve_relevant_documents(query: str, k: int = 10, filter_query: Optional[
         dense_retriever = get_parent_document_retriever()
         dense_retriever.search_kwargs["k"] = k
         hybrid_docs = dense_retriever.invoke(query)
+
+    # Arquivo ainda em indexacao (ou em remocao) nao entra na resposta: seus
+    # lotes aparecem no indice um a um, e um documento conhecido so em parte
+    # leva o modelo a afirmar com seguranca coisas sobre o que ele nao leu.
+    ocultos = nomes_em_indexacao()
+    if ocultos:
+        hybrid_docs = [d for d in hybrid_docs if (d.metadata or {}).get("nome_arquivo") not in ocultos]
+        page_docs = [d for d in page_docs if (d.metadata or {}).get("nome_arquivo") not in ocultos]
 
     ordered_docs = []
     seen_contents = set()

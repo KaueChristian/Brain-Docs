@@ -3,6 +3,7 @@ from parsers.models.exceptions import InvalidAgentError
 from data_processing.ocr_pipeline import extrair_paginas
 from data_processing.chunker import construir_documentos_pai
 from data_processing.coord_store import salvar_coordenadas
+from data_processing.ingest_control import IngestCancelled
 from data_processing.vector_ops import get_parent_document_retriever, delete_file_from_retriever
 
 
@@ -17,11 +18,21 @@ class PDFAgent(BaseParser):
         self.file_stream = file.file
         self.filename = file.filename
 
-    def process(self):
+    def process(self, verificar=None):
+        """
+        `verificar` e chamado entre as etapas e entre os lotes de indexacao e
+        levanta `IngestCancelled` se o usuario cancelou. Quem captura e a rota,
+        que purga o que ja entrou no indice -- aqui nao se limpa nada: a
+        limpeza num lugar so evita um caminho de cancelamento esquecer de um
+        dos tres stores.
+        """
+        verificar = verificar or (lambda: None)
         try:
             self.file_stream.seek(0)
-            paginas = extrair_paginas(self.file_stream)
+            paginas = extrair_paginas(self.file_stream, verificar)
 
+        except IngestCancelled:
+            raise
         except Exception as e:
             print(f"Erro ao carregar {self.filename}: {e}")
             return {"status": "error", "message": str(e), "pages_processed": 0}
@@ -33,12 +44,12 @@ class PDFAgent(BaseParser):
                 "pages_processed": 0,
             }
 
+        verificar()
         retriever = get_parent_document_retriever()
 
-        try:
-            delete_file_from_retriever(retriever, self.filename)
-        except Exception as e:
-            print(f"Erro ao limpar registros anteriores de {self.filename}: {e}")
+        # Sem try/except: se a versao anterior nao puder ser apagada, indexar
+        # por cima duplicaria o arquivo no indice. A rota trata a falha.
+        delete_file_from_retriever(retriever, self.filename)
 
         # ING-9: gravado antes da indexacao e independente dela -- o destaque
         # visual depende das caixas, nao dos vetores.
@@ -48,7 +59,9 @@ class PDFAgent(BaseParser):
 
         batch_size = 2
         for i in range(0, len(documentos_pai), batch_size):
+            verificar()
             retriever.add_documents(documentos_pai[i:i + batch_size])
+        verificar()
 
         self.docs_with_metadata = documentos_pai
 

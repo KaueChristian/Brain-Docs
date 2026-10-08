@@ -9,6 +9,33 @@ export const API_BASE_URL =
 // backend/api/routes.py). Oferecer outras no diálogo só gera erro depois.
 export const INGEST_EXTENSIONS = ["pdf", "txt", "csv", "json"];
 
+/** A importação foi cancelada pelo usuário; o backend não manteve nada dela. */
+export class IngestCancelledError extends Error {
+  constructor() {
+    super("Importação cancelada.");
+    this.name = "IngestCancelledError";
+  }
+}
+
+/** O backend recusou ou falhou ao indexar; ele já limpou o que tinha entrado. */
+export class IngestFailedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "IngestFailedError";
+  }
+}
+
+/** O que a remoção apagou, como o backend relata (`DELETE /api/documents`). */
+export interface RemocaoDocumento {
+  filename: string;
+  /** A indexação ainda estava em curso e foi interrompida. */
+  indexacao_cancelada: boolean;
+  fatias: number;
+  pais: number;
+  arquivo_original: boolean;
+  planilha: boolean;
+}
+
 interface IngestFileResult {
   filename: string;
   status: string;
@@ -198,9 +225,27 @@ export const apiService = {
     // cada arquivo vem em `results`.
     const result: IngestFileResult | undefined = data?.results?.[0];
     if (!result) throw new Error("Resposta de ingestão sem resultado.");
+    if (result.status === "cancelled") throw new IngestCancelledError();
     if (result.status !== "success") {
-      throw new Error(result.message || "Falha ao processar o arquivo.");
+      throw new IngestFailedError(result.message || "Falha ao processar o arquivo.");
     }
     return result;
+  },
+
+  /**
+   * Remove o documento do acervo e, se a indexação dele ainda estiver em curso,
+   * cancela-a. A resposta só chega depois que o backend apagou o arquivo de todos
+   * os lugares onde ele deixa rastro (vetores, trechos, coordenadas e a cópia do
+   * upload); 200 quer dizer "não resta nada de `fileName` no acervo". Repetir a
+   * chamada é seguro.
+   */
+  async removerDocumento(fileName: string): Promise<RemocaoDocumento> {
+    const res = await fetch(
+      `${API_BASE_URL}/api/documents?filename=${encodeURIComponent(fileName)}`,
+      { method: "DELETE" },
+    );
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao remover (HTTP ${res.status})`));
+    return data as RemocaoDocumento;
   },
 };

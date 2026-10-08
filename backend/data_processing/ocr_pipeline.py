@@ -31,7 +31,7 @@ import io
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 import pdfplumber
 import torch
@@ -209,7 +209,13 @@ def _texto_ocr(page_result) -> str:
     return "\n".join(linhas)
 
 
-def extrair_paginas(file_stream) -> List[PaginaExtraida]:
+# Paginas por chamada ao docTR. O docTR nao pode ser interrompido no meio de uma
+# chamada, entao o cancelamento so tem efeito entre lotes: um PDF escaneado de
+# 200 paginas numa chamada so seria minutos sem resposta ao botao "Cancelar".
+LOTE_OCR = 4
+
+
+def extrair_paginas(file_stream, verificar: Optional[Callable[[], None]] = None) -> List[PaginaExtraida]:
     """
     Pipeline hibrido, avaliado pagina a pagina:
 
@@ -219,7 +225,11 @@ def extrair_paginas(file_stream) -> List[PaginaExtraida]:
     3. O docTR devolve texto e geometria das palavras da pagina renderizada.
     4. Se o docTR tambem nao reconhecer nada, cai de volta no texto nativo
        sanitizado como ultimo recurso; se nem isso sobrar, a pagina e descartada.
+
+    `verificar`, quando informado, e chamado entre paginas e entre lotes de OCR e
+    levanta `IngestCancelled` se o usuario cancelou a importacao.
     """
+    verificar = verificar or (lambda: None)
     file_bytes = file_stream.read()
     file_stream.seek(0)
 
@@ -228,6 +238,7 @@ def extrair_paginas(file_stream) -> List[PaginaExtraida]:
 
     with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
         for i, page in enumerate(pdf.pages):
+            verificar()
             texto = page.extract_text() or ""
             legivel, motivo = avaliar_legibilidade(texto)
 
@@ -254,11 +265,16 @@ def extrair_paginas(file_stream) -> List[PaginaExtraida]:
             amostra = ", ".join(str(p) for p in pgs[:8]) + ("..." if len(pgs) > 8 else "")
             print(f"        - páginas {amostra}: {motivo}")
 
+        verificar()
         imagens = DocumentFile.from_pdf(file_bytes)
         predictor = get_ocr_predictor()
-        resultado = predictor([imagens[i] for i in indices_para_ocr])
+        paginas_ocr = []
+        for inicio in range(0, len(indices_para_ocr), LOTE_OCR):
+            verificar()
+            lote = indices_para_ocr[inicio:inicio + LOTE_OCR]
+            paginas_ocr.extend(predictor([imagens[i] for i in lote]).pages)
 
-        for i, page_result in zip(indices_para_ocr, resultado.pages):
+        for i, page_result in zip(indices_para_ocr, paginas_ocr):
             texto_ocr = sanitizar_texto(_texto_ocr(page_result))
             if texto_ocr:
                 paginas[i].texto = texto_ocr

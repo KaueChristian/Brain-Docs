@@ -9,6 +9,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from api.routes import router as api_router
 from db.database import create_tables
+from data_processing import ingest_control
+from data_processing.document_ops import remover_documento
 
 load_dotenv()
 
@@ -17,6 +19,18 @@ async def lifespan(app: FastAPI):
     print("Criando tabelas no banco de dados (SQLite local)...")
     create_tables()
     print("Tabelas criadas no banco de dados...")
+
+    # Indexacao que nao terminou de forma limpa (backend morto no meio, app
+    # fechado durante a importacao) deixa fatias de um documento incompleto no
+    # indice. O diario aponta quais; purga-las aqui impede que a busca use um
+    # arquivo pela metade na primeira pergunta depois de reabrir o app.
+    for nome in ingest_control.pendencias_do_diario():
+        try:
+            remover_documento(nome)
+            ingest_control.limpar_diario(nome)
+            print(f"[startup] Importacao interrompida de '{nome}' purgada do acervo.")
+        except Exception as e:
+            print(f"[startup] Nao foi possivel purgar a importacao interrompida de '{nome}': {e}")
 
     yield
 
