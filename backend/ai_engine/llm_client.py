@@ -1,5 +1,6 @@
-from typing import List
+from typing import List, Optional
 
+import httpx
 from langchain_ollama import ChatOllama, OllamaEmbeddings
 from core.config import settings
 
@@ -13,6 +14,26 @@ def get_llm(temperature: float = 0.0) -> ChatOllama:
         num_ctx=settings.OLLAMA_NUM_CTX,
         num_predict=settings.OLLAMA_NUM_PREDICT,
     )
+
+
+def obter_digest_modelo(modelo: str, timeout: float = 2.0) -> Optional[str]:
+    """
+    Digest (sha256) do modelo instalado no Ollama, ou None se não deu para ler.
+
+    O nome `qwen2.5:7b` não prova qual peso rodou — um `ollama pull` posterior o
+    troca sem mudar o nome. O digest é o que o dossiê de reprodutibilidade
+    precisa para afirmar "mesmo modelo". Falha silenciosa de propósito: auditar
+    não pode derrubar a resposta, e o dossiê registra a ausência como `null`.
+    """
+    try:
+        res = httpx.get(f"{settings.OLLAMA_BASE_URL.rstrip('/')}/api/tags", timeout=timeout)
+        res.raise_for_status()
+        for item in res.json().get("models", []):
+            if modelo in (item.get("name"), item.get("model")):
+                return item.get("digest")
+    except Exception as e:
+        print(f"[llm_client] Não consegui ler o digest de '{modelo}': {e}")
+    return None
 
 
 class PrefixedOllamaEmbeddings(OllamaEmbeddings):

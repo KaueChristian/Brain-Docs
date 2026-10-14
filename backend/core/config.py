@@ -53,6 +53,9 @@ class Settings:
     # indice daquele arquivo esta consistente (concluido ou limpo). Uma marca
     # que sobrevive a queda do processo diz, na proxima subida, o que purgar.
     INGEST_JOURNAL_DIR = os.getenv("INGEST_JOURNAL_DIR", "../data/ingest_journal")
+    # Etapa 2 (diferencial #3): registro imutável de consultas, dossiês e
+    # pista de auditoria para reprodutibilidade e determinismo.
+    AUDIT_LOG_DIR = os.getenv("AUDIT_LOG_DIR", "../data/audit_logs")
     # Quanto a remocao espera a indexacao cancelada parar (ela para entre
     # paginas/lotes, nao no meio de uma chamada ao modelo de OCR/embedding).
     INGEST_CANCEL_TIMEOUT = float(os.getenv("INGEST_CANCEL_TIMEOUT", "180"))

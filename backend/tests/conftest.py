@@ -22,3 +22,7 @@ def pastas_de_dados_temporarias(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "DATA_DIR", str(tmp_path / "raw_pdfs"))
     monkeypatch.setattr(settings, "STRUCTURED_DATA_DIR", str(tmp_path / "structured"))
     monkeypatch.setattr(settings, "INGEST_JOURNAL_DIR", str(tmp_path / "ingest_journal"))
+    monkeypatch.setattr(settings, "AUDIT_LOG_DIR", str(tmp_path / "audit_logs"))
+    # O dossiê pergunta ao Ollama o digest do modelo; nos testes isso só gastaria
+    # o timeout de rede (e dependeria de o Ollama estar no ar).
+    monkeypatch.setattr("api.routes.obter_digest_modelo", lambda *_a, **_k: None)

@@ -75,8 +75,8 @@ export interface SourceItem {
 export interface ChatStreamHandlers {
   onStage: (stage: ChatStage, info: StageInfo) => void;
   onToken: (text: string) => void;
-  /** Fim do parecer, com os trechos que de fato entraram no contexto. */
-  onDone?: (sources: SourceItem[]) => void;
+  /** Fim do parecer, com os trechos que de fato entraram no contexto e o ID do dossiê. */
+  onDone?: (sources: SourceItem[], queryId?: string) => void;
   /** Interrompe a leitura do stream (botão de parar). */
   signal?: AbortSignal;
 }
@@ -105,6 +105,7 @@ interface StreamEvent extends StageInfo {
   text?: string;
   detail?: string;
   sources?: SourceItem[];
+  query_id?: string;
 }
 
 /** O que o backend informa sobre os modelos em uso (`GET /api/status`). */
@@ -192,7 +193,7 @@ export const apiService = {
           answer += evento.text;
           handlers.onToken(evento.text);
         } else if (evento.type === "done") {
-          handlers.onDone?.(evento.sources ?? []);
+          handlers.onDone?.(evento.sources ?? [], evento.query_id);
         } else if (evento.type === "error") {
           throw new Error(evento.detail || "Falha ao gerar a resposta.");
         }
@@ -247,5 +248,41 @@ export const apiService = {
     const data = await res.json().catch(() => null);
     if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao remover (HTTP ${res.status})`));
     return data as RemocaoDocumento;
+  },
+
+  /**
+   * Etapa 2 (Diferencial #3): Obtém o dossiê probatório de uma consulta pelo ID.
+   */
+  async obterDossieReprodutibilidade(queryId: string) {
+    const res = await fetch(`${API_BASE_URL}/api/reproducibility/${encodeURIComponent(queryId)}`);
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao buscar dossiê (HTTP ${res.status})`));
+    return data;
+  },
+
+  /**
+   * Etapa 2: Reexecuta uma consulta e obtém o relatório de determinismo comparativo.
+   */
+  async reexecutarConsulta(queryId: string, modo: "mesmo_contexto" | "acervo_atual" = "mesmo_contexto") {
+    const res = await fetch(`${API_BASE_URL}/api/reproducibility/${encodeURIComponent(queryId)}/reexecute`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ modo }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao reexecutar consulta (HTTP ${res.status})`));
+    return data;
+  },
+
+  /**
+   * Etapa 2: Exporta o laudo probatório em Markdown da consulta.
+   */
+  async exportarLaudoMarkdown(queryId: string): Promise<string> {
+    const res = await fetch(`${API_BASE_URL}/api/reproducibility/${encodeURIComponent(queryId)}/export`);
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error(apiErrorMessage(data, `Erro ao exportar laudo (HTTP ${res.status})`));
+    }
+    return await res.text();
   },
 };

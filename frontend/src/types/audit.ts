@@ -30,6 +30,8 @@ export interface AuditMessage {
    *  parecer. O parecer fica na tela, mas deixa de ser reenviado ao modelo como
    *  histórico (ver `historicoParaBackend`). */
   docsRemovidos?: string[];
+  /** Identificador do dossiê de reprodutibilidade no backend (Etapa 2, Diferencial #3). */
+  queryId?: string;
 }
 
 export interface AuditMeta {

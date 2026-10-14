@@ -110,6 +110,7 @@ data/chromadb_store/
 data/parent_store/
 data/ingest_journal/
 data/cache/
+data/audit_logs/
 # coordenadas das palavras (ING-9) — regeradas na ingestão
 data/coords_store/
 # backups de índice feitos antes de reindexar (VALIDATION_PROTOCOL §3)

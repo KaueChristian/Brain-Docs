@@ -135,6 +135,7 @@ export const QueryTerminal = () => {
       // Pareceres que se apoiaram em documento depois removido ficam fora.
       const historyPayload = historicoParaBackend([...audit.contents, userMsg]);
 
+      let ultimoQueryId: string | undefined;
       const answer = await apiService.chatStream(trimmedMessage, historyPayload, {
         signal: controle.signal,
         onStage: (stage, info) => {
@@ -142,8 +143,9 @@ export const QueryTerminal = () => {
           setTrilha(trilhaAtual);
         },
         onToken: (t) => setStreamText((atual) => atual + t),
-        onDone: (sources) => {
+        onDone: (sources, queryId) => {
           fontes = sources.map((s) => ({ arquivo: s.filename, pagina: s.page ?? null }));
+          if (queryId) ultimoQueryId = queryId;
         },
       });
 
@@ -152,6 +154,7 @@ export const QueryTerminal = () => {
         content: answer,
         trilha: encerrarTrilha(trilhaAtual, performance.now()),
         ...(fontes.length > 0 ? { fontes } : {}),
+        ...(ultimoQueryId ? { queryId: ultimoQueryId } : {}),
       };
 
       await auditService.logContent(id, aiResponse);

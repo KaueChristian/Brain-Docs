@@ -1,7 +1,7 @@
 import time
 import os
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, PlainTextResponse
 
 from api.models import ChatRequest, ChatResponse, ChatMessage, SourceItem
 from parsers.pdf_parser import PDFAgent
@@ -17,7 +17,23 @@ from data_processing.document_ops import remover_documento
 from data_processing.ingest_control import IngestCancelled, IngestEmAndamento
 from data_processing.token_utils import count_tokens
 from data_processing.pandas_calc import save_structured_file, get_pandas_audit_agent, run_tabular_query, get_all_dataframes
-from ai_engine.llm_client import get_llm
+from data_processing.reproducibility import (
+    DossieAdulterado,
+    DossieConsulta,
+    ParametrosExecucao,
+    EtapaExecucao,
+    ReexecucaoImpossivel,
+    construir_documento_consultado,
+    contar_dossies,
+    salvar_dossie,
+    obter_dossie,
+    listar_dossies,
+    verificar_integridade,
+    exportar_dossie_markdown,
+    reexecutar_consulta,
+    _calcular_sha256,
+)
+from ai_engine.llm_client import get_llm, obter_digest_modelo
 from ai_engine.prompts import get_semantic_system_prompt, get_hybrid_system_prompt
 from core.config import settings
 
@@ -417,9 +433,11 @@ def _mensagens(system_content: str, question: str, history: List[ChatMessage]):
     return messages
 
 
-def rotear_pergunta(question: str, history: List[ChatMessage], llm) -> str:
+def rotear_pergunta(question: str, history: List[ChatMessage], llm):
     """
     Decide a ferramenta (TABULAR/SEMANTIC/HYBRID) e aplica o fallback do CTX-4.
+    Devolve `(destino, justificativa)`; a justificativa vai para o dossiê de
+    reprodutibilidade.
 
     Era o primeiro bloco do `chat`; virou função para que a rota de streaming
     use exatamente o mesmo roteamento, e não uma cópia que envelhece sozinha.
@@ -474,8 +492,9 @@ Nao retorne nada alem do JSON estruturado.
     if destination == "TABULAR" and not get_all_dataframes():
         print("[Roteador] TABULAR selecionado sem planilhas carregadas — reclassificando para SEMANTIC.")
         destination = "SEMANTIC"
+        reasoning = f"{reasoning} (reclassificado para SEMANTIC: sem planilhas carregadas)"
 
-    return destination
+    return destination, reasoning
 
 
 @router.get("/status")
@@ -494,84 +513,179 @@ def status():
     }
 
 
+TEMPERATURA_CONSULTA = 0.0
+RESPOSTA_SEM_DOCUMENTOS = "Nao encontrei informacoes relevantes nos documentos disponiveis."
+
+
+def _etapa(nome: str, t0: float, detalhes: Optional[dict] = None) -> EtapaExecucao:
+    """Etapa do dossiê com a duração medida desde `t0` (`time.perf_counter()`)."""
+    return EtapaExecucao(
+        etapa=nome,
+        duracao_ms=int((time.perf_counter() - t0) * 1000),
+        detalhes=detalhes,
+    )
+
+
+def _registrar_dossie(
+    *,
+    question: str,
+    history: List[ChatMessage],
+    destination: str,
+    reasoning: str,
+    resposta: str,
+    etapas: List[EtapaExecucao],
+    inicio_total: float,
+    search_query: Optional[str] = None,
+    docs=(),
+    sources=(),
+    system_content: str = "",
+    cortada: bool = False,
+) -> Optional[str]:
+    """
+    Grava o dossiê de reprodutibilidade (Diferencial #3) e devolve o `query_id`.
+
+    Um único ponto de gravação para `chat` e `chat_stream` (eram quatro blocos
+    copiados). Decisão: se a gravação falhar, o parecer JÁ gerado é entregue
+    mesmo assim, o erro vai para o log e `query_id` sai `None` — perder uma
+    resposta de 1-2 minutos por falha de disco seria pior para o usuário do que
+    uma consulta sem registro, e a tela/laudo mostram a ausência do ID.
+    """
+    try:
+        dossie = DossieConsulta(
+            pergunta_original=question,
+            historico=[{"role": h.role, "content": h.content} for h in history],
+            pergunta_condensada=search_query,
+            destination=destination,
+            reasoning_roteamento=reasoning,
+            parametros=ParametrosExecucao(
+                llm_model=settings.OLLAMA_LLM_MODEL,
+                embedding_model=settings.OLLAMA_EMBEDDING_MODEL,
+                temperature=TEMPERATURA_CONSULTA,
+                num_ctx=settings.OLLAMA_NUM_CTX,
+                num_predict=settings.OLLAMA_NUM_PREDICT,
+                system_prompt_sha256=_calcular_sha256(system_content) if system_content else "",
+                llm_digest=obter_digest_modelo(settings.OLLAMA_LLM_MODEL),
+            ),
+            documentos_consultados=[
+                construir_documento_consultado(doc, src) for doc, src in zip(docs, sources)
+            ],
+            system_prompt=system_content,
+            resposta=resposta,
+            foi_cortada=cortada,
+            etapas=etapas,
+            tempo_total_ms=int((time.perf_counter() - inicio_total) * 1000),
+        )
+        return salvar_dossie(dossie)
+    except Exception as e:
+        print(f"[reproducibility] FALHA ao gravar o dossiê; o parecer foi entregue SEM registro de auditoria: {e}")
+        return None
+
+
 @router.post("/chat", response_model=ChatResponse)
 def chat(request: ChatRequest):
-    llm = get_llm(temperature=0.0)
+    inicio_total = time.perf_counter()
+    llm = get_llm(temperature=TEMPERATURA_CONSULTA)
     question = request.question
     history = request.history or []
 
-    destination = rotear_pergunta(question, history, llm)
+    t0 = time.perf_counter()
+    destination, reasoning = rotear_pergunta(question, history, llm)
+    etapas = [_etapa("roteando", t0, {"destination": destination})]
 
     sources: List[SourceItem] = []
     logs: List[str] = []
     answer = ""
+    docs = []
+    search_query = None
+    system_content = ""
+    cortada = False
 
     if destination == "TABULAR":
+        t0 = time.perf_counter()
         pandas_res = run_tabular_query(question, history)
+        etapas.append(_etapa("calculando", t0))
         answer = pandas_res["answer"]
         logs = pandas_res["logs"]
-        return ChatResponse(answer=answer, sources=[], logs=logs)
 
     elif destination == "SEMANTIC":
+        t0 = time.perf_counter()
         search_query = get_condensed_question(question, history, llm)
+        etapas.append(_etapa("reescrevendo", t0))
         print(f"[Semantic] Query de busca gerada: '{search_query}'")
 
+        t0 = time.perf_counter()
         try:
             docs = retrieve_relevant_documents(search_query, filter_query=question)
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Falha ao recuperar documentos: {e}")
+        etapas.append(_etapa("buscando", t0, {"encontrados": len(docs)}))
 
         if not docs:
-            return ChatResponse(
-                answer="Nao encontrei informacoes relevantes nos documentos disponiveis.",
-                sources=[],
-                logs=[]
-            )
+            answer = RESPOSTA_SEM_DOCUMENTOS
+        else:
+            sources = _fontes_dos_documentos(docs)
+            context_str, sources = montar_contexto(docs, sources)
 
-        sources = _fontes_dos_documentos(docs)
-        context_str, sources = montar_contexto(docs, sources)
+            # PRM-1: prompt fiduciário do auditor (persona NBC TA 200/240, CoT
+            # probatório, saída em 4 seções) — antes desta correção, este bloco
+            # usava um texto genérico de 5 linhas sem nenhuma dessas garantias.
+            system_content = get_semantic_system_prompt(context_str, pergunta=question)
+            messages = _mensagens(system_content, question, history)
 
-        # PRM-1: prompt fiduciário do auditor (persona NBC TA 200/240, CoT
-        # probatório, saída em 4 seções) — antes desta correção, este bloco
-        # usava um texto genérico de 5 linhas sem nenhuma dessas garantias.
-        system_content = get_semantic_system_prompt(context_str, pergunta=question)
-        messages = _mensagens(system_content, question, history)
-
-        try:
-            response = llm.invoke(messages)
-            answer = response.content if hasattr(response, "content") else str(response)
-            answer = answer.strip() + (_aviso_corte() if _foi_cortada(response) else "")
-            return ChatResponse(answer=answer, sources=sources, logs=[])
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Falha na sintese da resposta: {e}")
+            t0 = time.perf_counter()
+            try:
+                response = llm.invoke(messages)
+                cortada = _foi_cortada(response)
+                answer = response.content if hasattr(response, "content") else str(response)
+                answer = answer.strip() + (_aviso_corte() if cortada else "")
+            except Exception as e:
+                raise HTTPException(status_code=500, detail=f"Falha na sintese da resposta: {e}")
+            etapas.append(_etapa("gerando", t0))
 
     elif destination == "HYBRID":
+        t0 = time.perf_counter()
         search_query = get_condensed_question(question, history, llm)
+        etapas.append(_etapa("reescrevendo", t0))
+
+        t0 = time.perf_counter()
         try:
             docs = retrieve_relevant_documents(search_query, filter_query=question)
         except Exception as e:
             print(f"[Hybrid] Falha ao recuperar documentos, prosseguindo com busca vazia: {e}")
             docs = []
+        etapas.append(_etapa("buscando", t0, {"encontrados": len(docs)}))
 
         sources = _fontes_dos_documentos(docs)
         context_str, sources = montar_contexto(docs, sources)
 
+        t0 = time.perf_counter()
         pandas_res = run_tabular_query(question, history)
         pandas_answer = pandas_res["answer"]
         logs = pandas_res["logs"]
+        etapas.append(_etapa("calculando", t0))
 
         # PRM-1: mesmo prompt fiduciário do fluxo SEMANTIC, adaptado para
         # cruzar o contexto documental (regra) com o resultado do Pandas (dado).
         system_content = get_hybrid_system_prompt(context_str, pandas_answer, pergunta=question)
         messages = _mensagens(system_content, question, history)
 
+        t0 = time.perf_counter()
         try:
             response = llm.invoke(messages)
+            cortada = _foi_cortada(response)
             answer = response.content if hasattr(response, "content") else str(response)
-            answer = answer.strip() + (_aviso_corte() if _foi_cortada(response) else "")
-            return ChatResponse(answer=answer, sources=sources, logs=logs)
+            answer = answer.strip() + (_aviso_corte() if cortada else "")
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Falha na sintese hibrida da resposta: {e}")
+        etapas.append(_etapa("gerando", t0))
+
+    query_id = _registrar_dossie(
+        question=question, history=history, destination=destination, reasoning=reasoning,
+        resposta=answer, etapas=etapas, inicio_total=inicio_total,
+        search_query=search_query, docs=docs, sources=sources,
+        system_content=system_content, cortada=cortada,
+    )
+    return ChatResponse(answer=answer, sources=sources, logs=logs, query_id=query_id)
 
 
 def _sse(tipo: str, **payload) -> str:
@@ -601,28 +715,47 @@ def chat_stream(request: ChatRequest):
     history = request.history or []
 
     def eventos():
+        inicio_total = time.perf_counter()
+        etapas: List[EtapaExecucao] = []
         try:
-            llm = get_llm(temperature=0.0)
+            llm = get_llm(temperature=TEMPERATURA_CONSULTA)
 
             yield _sse("status", stage="roteando")
-            destination = rotear_pergunta(question, history, llm)
+            t0 = time.perf_counter()
+            destination, reasoning = rotear_pergunta(question, history, llm)
+            etapas.append(_etapa("roteando", t0, {"destination": destination}))
             yield _sse("status", stage="roteado", destination=destination)
 
             logs: List[str] = []
             sources: List[SourceItem] = []
+            docs = []
+            search_query = None
+            system_content = ""
+            cortada = False
 
             if destination == "TABULAR":
                 yield _sse("status", stage="calculando")
+                t0 = time.perf_counter()
                 pandas_res = run_tabular_query(question, history)
+                etapas.append(_etapa("calculando", t0))
                 yield _sse("token", text=pandas_res["answer"])
-                yield _sse("done", sources=[], logs=pandas_res["logs"])
+
+                query_id = _registrar_dossie(
+                    question=question, history=history, destination=destination,
+                    reasoning=reasoning, resposta=pandas_res["answer"],
+                    etapas=etapas, inicio_total=inicio_total,
+                )
+                yield _sse("done", sources=[], logs=pandas_res["logs"], query_id=query_id)
                 return
 
             yield _sse("status", stage="reescrevendo")
+            t0 = time.perf_counter()
             search_query = get_condensed_question(question, history, llm)
+            etapas.append(_etapa("reescrevendo", t0))
             print(f"[Stream] Query de busca gerada: '{search_query}'")
 
             yield _sse("status", stage="buscando")
+            t0 = time.perf_counter()
             try:
                 docs = retrieve_relevant_documents(search_query, filter_query=question)
             except Exception as e:
@@ -630,10 +763,16 @@ def chat_stream(request: ChatRequest):
                     raise
                 print(f"[Stream] Falha ao recuperar documentos, prosseguindo com busca vazia: {e}")
                 docs = []
+            etapas.append(_etapa("buscando", t0, {"encontrados": len(docs)}))
 
             if not docs and destination == "SEMANTIC":
-                yield _sse("token", text="Nao encontrei informacoes relevantes nos documentos disponiveis.")
-                yield _sse("done", sources=[], logs=[])
+                yield _sse("token", text=RESPOSTA_SEM_DOCUMENTOS)
+                query_id = _registrar_dossie(
+                    question=question, history=history, destination=destination,
+                    reasoning=reasoning, resposta=RESPOSTA_SEM_DOCUMENTOS,
+                    etapas=etapas, inicio_total=inicio_total, search_query=search_query,
+                )
+                yield _sse("done", sources=[], logs=[], query_id=query_id)
                 return
 
             sources = _fontes_dos_documentos(docs)
@@ -641,23 +780,36 @@ def chat_stream(request: ChatRequest):
 
             if destination == "HYBRID":
                 yield _sse("status", stage="calculando")
+                t0 = time.perf_counter()
                 pandas_res = run_tabular_query(question, history)
+                etapas.append(_etapa("calculando", t0))
                 logs = pandas_res["logs"]
                 system_content = get_hybrid_system_prompt(context_str, pandas_res["answer"], pergunta=question)
             else:
                 system_content = get_semantic_system_prompt(context_str, pergunta=question)
 
             yield _sse("status", stage="gerando", fontes=len(sources))
-            cortada = False
+            t0 = time.perf_counter()
+            partes: List[str] = []
             for pedaco in llm.stream(_mensagens(system_content, question, history)):
                 texto = pedaco.content if hasattr(pedaco, "content") else str(pedaco)
                 if texto:
+                    partes.append(texto)
                     yield _sse("token", text=texto)
                 cortada = cortada or _foi_cortada(pedaco)
             if cortada:
-                yield _sse("token", text=_aviso_corte())
+                aviso = _aviso_corte()
+                partes.append(aviso)
+                yield _sse("token", text=aviso)
+            etapas.append(_etapa("gerando", t0))
 
-            yield _sse("done", sources=[s.model_dump() for s in sources], logs=logs)
+            query_id = _registrar_dossie(
+                question=question, history=history, destination=destination,
+                reasoning=reasoning, resposta="".join(partes).strip(),
+                etapas=etapas, inicio_total=inicio_total, search_query=search_query,
+                docs=docs, sources=sources, system_content=system_content, cortada=cortada,
+            )
+            yield _sse("done", sources=[s.model_dump() for s in sources], logs=logs, query_id=query_id)
         except Exception as e:
             # Erro DEPOIS do cabecalho HTTP 200 nao pode virar status code: vira
             # evento de erro, e a tela mostra em vez de ficar esperando para sempre.
@@ -668,4 +820,70 @@ def chat_stream(request: ChatRequest):
         eventos(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# --- Rotas de Reprodutibilidade e Pista de Auditoria (Diferencial #3) ---
+
+class ReexecucaoRequest(BaseModel):
+    modo: Literal["mesmo_contexto", "acervo_atual"] = "mesmo_contexto"
+
+
+@router.get("/reproducibility")
+def listar_registros_reprodutibilidade(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """Lista o histórico de consultas gravadas. `total` é o de TODO o histórico, não o da página."""
+    return {
+        "total": contar_dossies(),
+        "limit": limit,
+        "offset": offset,
+        "items": listar_dossies(limite=limit, offset=offset),
+    }
+
+
+@router.get("/reproducibility/{query_id}")
+def obter_registro_reprodutibilidade(query_id: str):
+    """
+    Dossiê probatório completo de uma consulta. `integridade_ok` diz se o conteúdo
+    ainda confere com o selo SHA-256 gravado: `false` = adulterado ou de formato
+    anterior ao selo completo.
+    """
+    dossie = obter_dossie(query_id)
+    if not dossie:
+        raise HTTPException(status_code=404, detail=f"Dossiê '{query_id}' não encontrado.")
+    return {**dossie.model_dump(), "integridade_ok": verificar_integridade(dossie)}
+
+
+@router.post("/reproducibility/{query_id}/reexecute")
+def reexecutar_registro(query_id: str, request: Optional[ReexecucaoRequest] = None):
+    """
+    Reexecuta uma consulta registrada e compara os resultados.
+    - 'mesmo_contexto': reenvia ao modelo o prompt EXATO gravado (afere o determinismo do modelo).
+    - 'acervo_atual': refaz a busca no acervo de hoje (detecta se uma mudança no acervo alterou a base da resposta).
+    """
+    modo = request.modo if request else "mesmo_contexto"
+    try:
+        return reexecutar_consulta(query_id, modo=modo)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except DossieAdulterado as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ReexecucaoImpossivel as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Falha ao reexecutar consulta: {e}")
+
+
+@router.get("/reproducibility/{query_id}/export")
+def exportar_laudo_reprodutibilidade(query_id: str):
+    """Exporta o dossiê da consulta formatado como laudo de auditoria em Markdown."""
+    conteudo_md = exportar_dossie_markdown(query_id)
+    if not conteudo_md:
+        raise HTTPException(status_code=404, detail=f"Dossiê '{query_id}' não encontrado.")
+    return PlainTextResponse(
+        content=conteudo_md,
+        media_type="text/markdown",
+        headers={"Content-Disposition": f'inline; filename="dossie_{query_id}.md"'},
     )

@@ -18,4 +18,5 @@ class ChatResponse(BaseModel):
     answer: str
     sources: List[SourceItem]
     logs: Optional[List[str]] = None
+    query_id: Optional[str] = None
 
