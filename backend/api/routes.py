@@ -33,7 +33,7 @@ from data_processing.reproducibility import (
     reexecutar_consulta,
     _calcular_sha256,
 )
-from ai_engine.llm_client import get_llm, obter_digest_modelo
+from ai_engine.llm_client import get_llm, isolar_sintese, obter_digest_modelo
 from ai_engine.prompts import get_semantic_system_prompt, get_hybrid_system_prompt
 from core.config import settings
 
@@ -633,6 +633,9 @@ def chat(request: ChatRequest):
             messages = _mensagens(system_content, question, history)
 
             t0 = time.perf_counter()
+            # Diferencial #3: a síntese parte do zero, como na reexecução (ver
+            # `isolar_sintese`), senão o mesmo prompt pode render outro parecer.
+            isolar_sintese()
             try:
                 response = llm.invoke(messages)
                 cortada = _foi_cortada(response)
@@ -670,6 +673,7 @@ def chat(request: ChatRequest):
         messages = _mensagens(system_content, question, history)
 
         t0 = time.perf_counter()
+        isolar_sintese()  # ver o fluxo SEMANTIC acima
         try:
             response = llm.invoke(messages)
             cortada = _foi_cortada(response)
@@ -790,6 +794,9 @@ def chat_stream(request: ChatRequest):
 
             yield _sse("status", stage="gerando", fontes=len(sources))
             t0 = time.perf_counter()
+            # Diferencial #3: a síntese parte do zero, como na reexecução (ver
+            # `isolar_sintese`), senão o mesmo prompt pode render outro parecer.
+            isolar_sintese()
             partes: List[str] = []
             for pedaco in llm.stream(_mensagens(system_content, question, history)):
                 texto = pedaco.content if hasattr(pedaco, "content") else str(pedaco)

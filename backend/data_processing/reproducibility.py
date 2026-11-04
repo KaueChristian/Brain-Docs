@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field
 
+from ai_engine.llm_client import isolar_sintese
 from core.config import settings
 from data_processing.token_utils import count_tokens
 
@@ -499,17 +500,12 @@ def reexecutar_consulta(
         nonlocal llm
         if llm is None:
             llm = get_llm(temperature=dossie.parametros.temperature)
-        # Medido ao vivo (13/10/2026): reenviar ao Ollama o MESMO prompt logo
-        # depois dele mesmo reaproveita o cache de prefixo (KV) e muda a redação
-        # da resposta, mesmo com temperatura 0 (hash do prompt idêntico). Com
-        # outra chamada no meio a saída voltou idêntica ao original 3/3. Na
-        # consulta original o roteador e a reescrita rodam antes da síntese, então
-        # ela é sempre "fria"; a reexecução imita isso descartando o prefixo.
-        try:
-            from langchain_core.messages import HumanMessage
-            llm.invoke([HumanMessage(content="Responda apenas: ok")])
-        except Exception as e:
-            print(f"[reproducibility] Aviso: não consegui descartar o cache de prompt antes de reexecutar: {e}")
+        # O que estiver no cache de prompt do Ollama muda a redação mesmo com
+        # temperatura 0 e prompt idêntico (13/10: o mesmo prompt logo depois dele
+        # mesmo; 04/11: os 3 tokens do template reaproveitados da chamada
+        # anterior). A consulta original também isola a síntese (ver
+        # `routes.py`), então as duas são calculadas do mesmo estado: do zero.
+        isolar_sintese()
         res = llm.invoke(_mensagens(system_prompt, dossie.pergunta_original, historico_objs))
         texto = (res.content if hasattr(res, "content") else str(res)).strip()
         return texto + (_aviso_corte() if _foi_cortada(res) else "")

@@ -18,6 +18,9 @@ contextBridge.exposeInMainWorld("electron", {
       }[];
     }) => ipcRenderer.invoke("files:save", options),
 
+    savePdf: (options: { defaultName?: string } = {}) =>
+      ipcRenderer.invoke("files:savePdf", options),
+
     read: (filePath: string) => ipcRenderer.invoke("files:read", filePath),
 
     readBytes: (filePath: string) =>

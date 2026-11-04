@@ -25,6 +25,7 @@ import {
   RespostaEmConstrucao,
 } from "./MensagensChat";
 import { ConversaVazia } from "./ConversaVazia";
+import { RegistroConsultas } from "@/features/registro/RegistroConsultas";
 import { Composer } from "./Composer";
 
 /** Distância do fim (px) abaixo da qual a conversa acompanha o texto novo. */
@@ -136,6 +137,7 @@ export const QueryTerminal = () => {
       const historyPayload = historicoParaBackend([...audit.contents, userMsg]);
 
       let ultimoQueryId: string | undefined;
+      let registroFalhou = false;
       const answer = await apiService.chatStream(trimmedMessage, historyPayload, {
         signal: controle.signal,
         onStage: (stage, info) => {
@@ -145,7 +147,10 @@ export const QueryTerminal = () => {
         onToken: (t) => setStreamText((atual) => atual + t),
         onDone: (sources, queryId) => {
           fontes = sources.map((s) => ({ arquivo: s.filename, pagina: s.page ?? null }));
+          // `done` sem `query_id`: o parecer saiu, mas o backend não gravou o
+          // dossiê (ver `_registrar_dossie`). A tela precisa lembrar disso.
           if (queryId) ultimoQueryId = queryId;
+          else registroFalhou = true;
         },
       });
 
@@ -154,7 +159,7 @@ export const QueryTerminal = () => {
         content: answer,
         trilha: encerrarTrilha(trilhaAtual, performance.now()),
         ...(fontes.length > 0 ? { fontes } : {}),
-        ...(ultimoQueryId ? { queryId: ultimoQueryId } : {}),
+        ...(ultimoQueryId ? { queryId: ultimoQueryId } : registroFalhou ? { registroFalhou: true } : {}),
       };
 
       await auditService.logContent(id, aiResponse);
@@ -223,7 +228,8 @@ export const QueryTerminal = () => {
             <h1 className="min-w-0 truncate font-heading text-[29px] leading-none font-medium tracking-[-0.005em]">
               Terminal de consulta
             </h1>
-            <div className="ml-auto flex shrink-0 items-center">
+            <div className="ml-auto flex shrink-0 items-center gap-0.5">
+              <RegistroConsultas />
               <ExcluirAuditoria key={auditId} onExcluir={excluirAuditoria} />
             </div>
           </div>

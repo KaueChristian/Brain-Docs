@@ -93,6 +93,8 @@ ollama pull nomic-embed-text
 > O LLM padrão é o **qwen2.5:7b** desde 24/09/2026 (antes era o llama3.1:8b). A troca foi decidida por comparação medida no pipeline real — mais acertos e mais rápido na mesma GPU. Para repetir a comparação com outro modelo: `python -m tools.comparar_modelos <modelo>` (ver `backend/tools/comparar_modelos.py`).
 >
 > Em GPU de 8 GB, ligue no Ollama o flash attention e o cache de contexto em 8 bits — medido: geração 1,8× mais rápida, sem mudar código. Rode `setx OLLAMA_FLASH_ATTENTION 1` e `setx OLLAMA_KV_CACHE_TYPE q8_0` e reinicie o Ollama.
+>
+> **Para a reexecução reproduzir o parecer ("Verificar acervo" → "Nada mudou"), desligue o cache de prompts em RAM do Ollama:** `setx LLAMA_ARG_CACHE_RAM 0` e reinicie o Ollama (inclusive o ícone da bandeja). Sem isso, o Ollama restaura prompts parecidos já vistos e o mesmo prompt, em temperatura 0, pode render outro texto — medido em 04/11/2026, ver `PROJECT_CONTEXT.md` §7. O custo é ~0,5 s por consulta. Confira no log do Ollama: `prompt cache is disabled`.
 
 > Havia uma opção via Docker Compose; foi arquivada em `docker-archive/` (ver `docker-archive/README.md`) por não valer a pena no estágio atual do projeto — deploy web não é objetivo de curto prazo, e o Ollama já rodava fora do container mesmo.
 

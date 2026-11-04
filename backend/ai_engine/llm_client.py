@@ -16,6 +16,46 @@ def get_llm(temperature: float = 0.0) -> ChatOllama:
     )
 
 
+def isolar_sintese(timeout: float = 180.0) -> bool:
+    """
+    Garante que a PRÓXIMA chamada ao LLM seja calculada do zero, sem reaproveitar
+    nada do cache de prompt do Ollama. Chamar logo antes de toda síntese do
+    parecer — na consulta e na reexecução — para as duas partirem do mesmo estado.
+
+    Medido em 04/11/2026 (log do Ollama com OLLAMA_DEBUG=1): toda conversa começa
+    com os tokens do template de chat (`<|im_start|>system\\n`), então a síntese
+    reaproveita 3 tokens que ficaram no cache da chamada anterior. O valor deles
+    depende da requisição em que foram calculados desde que o modelo carregou
+    (roteador, reescrita, a chamada de descarte...), e essa diferença no último
+    bit basta para o modelo escolher outra palavra num quase-empate, mesmo com
+    temperatura 0 e prompt idêntico. Resultado: a consulta original saía num
+    formato e a reexecução em outro. O prompt cru abaixo NÃO começa pelo
+    template, então o que fica no cache não tem prefixo em comum com a síntese
+    (`lcp = 0`): ela é calculada inteira, e o texto deixa de depender do
+    histórico de chamadas. Mesmo prompt → mesmo parecer em 4 estados diferentes.
+
+    `num_ctx` igual ao do `get_llm()` para não provocar recarga do modelo. Falha
+    não derruba a consulta (o parecer sai, só sem essa garantia).
+    """
+    try:
+        res = httpx.post(
+            f"{settings.OLLAMA_BASE_URL.rstrip('/')}/api/generate",
+            json={
+                "model": settings.OLLAMA_LLM_MODEL,
+                "prompt": "ok",
+                "raw": True,
+                "stream": False,
+                "options": {"num_ctx": settings.OLLAMA_NUM_CTX, "num_predict": 1, "temperature": 0},
+            },
+            timeout=timeout,
+        )
+        res.raise_for_status()
+        return True
+    except Exception as e:
+        print(f"[llm_client] Aviso: não consegui isolar a síntese do cache de prompt: {e}")
+        return False
+
+
 def obter_digest_modelo(modelo: str, timeout: float = 2.0) -> Optional[str]:
     """
     Digest (sha256) do modelo instalado no Ollama, ou None se não deu para ler.

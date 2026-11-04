@@ -1,4 +1,4 @@
-import { dialog, ipcMain } from "electron";
+import { BrowserWindow, dialog, ipcMain } from "electron";
 import fs from "fs/promises";
 import path from "path";
 
@@ -100,6 +100,42 @@ export const registerFileHandlers = () => {
       canceled: false,
       filePath: result.filePath,
     };
+  });
+
+  // Laudo da consulta (Etapa 2): imprime a PRÓPRIA página em PDF. O que sai no
+  // papel é decidido pelo CSS de impressão (`@media print` em App.css), que
+  // esconde a interface e mostra só a cópia do laudo montada para isso. O
+  // usuário escolhe o destino antes, enquanto a cópia já está na página.
+  ipcMain.handle("files:savePdf", async (event, options: { defaultName?: string } = {}) => {
+    const janela = BrowserWindow.fromWebContents(event.sender);
+    const opcoes = {
+      defaultPath: options.defaultName,
+      filters: [{ name: "PDF", extensions: ["pdf"] }],
+    };
+    const result = janela
+      ? await dialog.showSaveDialog(janela, opcoes)
+      : await dialog.showSaveDialog(opcoes);
+
+    if (result.canceled || !result.filePath) {
+      return { canceled: true };
+    }
+
+    // A margem da folha é pintada com a cor de fundo da JANELA (no tema escuro,
+    // `#212322`, ver main.ts), não com o CSS da página: branco só enquanto imprime.
+    const fundo = janela?.getBackgroundColor();
+    janela?.setBackgroundColor("#ffffff");
+    let pdf: Buffer;
+    try {
+      pdf = await event.sender.printToPDF({
+        printBackground: true,
+        preferCSSPageSize: true,
+      });
+    } finally {
+      if (janela && fundo) janela.setBackgroundColor(fundo);
+    }
+    await fs.writeFile(result.filePath, pdf);
+
+    return { canceled: false, filePath: result.filePath };
   });
 
   ipcMain.handle("files:read", async (_, filePath: string) => {

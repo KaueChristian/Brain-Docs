@@ -105,7 +105,8 @@ interface StreamEvent extends StageInfo {
   text?: string;
   detail?: string;
   sources?: SourceItem[];
-  query_id?: string;
+  /** `null` quando o backend não conseguiu gravar o dossiê da consulta. */
+  query_id?: string | null;
 }
 
 /** O que o backend informa sobre os modelos em uso (`GET /api/status`). */
@@ -114,6 +115,104 @@ export interface InfoBackend {
   embeddings: string;
   num_ctx: number;
   num_predict: number;
+}
+
+/*
+ * Dossiê de reprodutibilidade (Etapa 2, Diferencial #3). Espelha os modelos de
+ * `backend/data_processing/reproducibility.py`; os nomes ficam como lá para o
+ * contrato ser conferível campo a campo.
+ */
+
+export type RotaConsulta = "SEMANTIC" | "TABULAR" | "HYBRID";
+
+/** Trecho que entrou no contexto do modelo, com o texto e o hash dele. */
+export interface DocumentoConsultado {
+  filename: string;
+  page?: number | string | null;
+  pagina_inicial?: number | null;
+  pagina_final?: number | null;
+  content_sha256: string;
+  content_preview: string;
+  content: string;
+}
+
+export interface EtapaExecucao {
+  etapa: string;
+  duracao_ms: number;
+  detalhes?: Record<string, unknown> | null;
+}
+
+export interface ParametrosExecucao {
+  llm_model: string;
+  embedding_model: string;
+  temperature: number;
+  num_ctx: number;
+  num_predict: number;
+  /** Vazio quando o modelo de síntese não foi chamado (TABULAR, abstenção). */
+  system_prompt_sha256: string;
+  llm_digest?: string | null;
+}
+
+/** `GET /api/reproducibility/{id}`: o dossiê e a conferência do selo feita agora. */
+export interface Dossie {
+  query_id: string;
+  timestamp_iso: string;
+  pergunta_original: string;
+  historico: { role: string; content: string }[];
+  pergunta_condensada?: string | null;
+  destination: RotaConsulta;
+  reasoning_roteamento: string;
+  parametros: ParametrosExecucao;
+  documentos_consultados: DocumentoConsultado[];
+  system_prompt: string;
+  resposta: string;
+  foi_cortada: boolean;
+  etapas: EtapaExecucao[];
+  tempo_total_ms: number;
+  tokens_prompt_estimados: number;
+  tokens_resposta_estimados: number;
+  dossie_sha256?: string | null;
+  /** `false`: o conteúdo não confere com o selo (alterado, ou anterior ao selo completo). */
+  integridade_ok: boolean;
+}
+
+/** `POST /api/reproducibility/{id}/reexecute`: a consulta refeita, comparada à registrada. */
+export interface RelatorioDeterminismo {
+  query_id: string;
+  modo: "mesmo_contexto" | "acervo_atual";
+  timestamp_reexecucao: string;
+  integridade_dossie_ok: boolean;
+  respostas_identicas: boolean;
+  /** Similaridade LEXICAL (difflib), não de significado. */
+  taxa_similaridade: number;
+  status_determinismo: "determinismo_estrito" | "determinismo_aproximado" | "divergencia_relevante";
+  resposta_original: string;
+  resposta_reexecutada: string;
+  fontes_originais: string[];
+  fontes_reexecutadas: string[];
+  /** `null`: não se aplica (TABULAR não lê trechos). */
+  fontes_alteradas?: boolean | null;
+  prompt_sha256_original: string;
+  prompt_sha256_reexecutado?: string | null;
+  /** `null`: não houve prompt para comparar (TABULAR). */
+  prompt_identico?: boolean | null;
+  tempo_reexecucao_ms: number;
+}
+
+/** O backend não tem registro com este ID (404). */
+export class DossieNaoEncontradoError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DossieNaoEncontradoError";
+  }
+}
+
+/** O registro não confere com o selo e a reexecução foi recusada (409). */
+export class DossieAdulteradoError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DossieAdulteradoError";
+  }
 }
 
 export const apiService = {
@@ -193,7 +292,7 @@ export const apiService = {
           answer += evento.text;
           handlers.onToken(evento.text);
         } else if (evento.type === "done") {
-          handlers.onDone?.(evento.sources ?? [], evento.query_id);
+          handlers.onDone?.(evento.sources ?? [], evento.query_id ?? undefined);
         } else if (evento.type === "error") {
           throw new Error(evento.detail || "Falha ao gerar a resposta.");
         }
@@ -251,27 +350,39 @@ export const apiService = {
   },
 
   /**
-   * Etapa 2 (Diferencial #3): Obtém o dossiê probatório de uma consulta pelo ID.
+   * Etapa 2 (Diferencial #3): o dossiê de uma consulta, com o selo conferido
+   * pelo backend nesta leitura (`integridade_ok`). Falha de rede sobe como
+   * `TypeError`, como nas demais chamadas.
    */
-  async obterDossieReprodutibilidade(queryId: string) {
-    const res = await fetch(`${API_BASE_URL}/api/reproducibility/${encodeURIComponent(queryId)}`);
+  async obterDossieReprodutibilidade(queryId: string): Promise<Dossie> {
+    const res = await fetch(`${API_BASE_URL}/api/reproducibility/${encodeURIComponent(queryId)}`, {
+      cache: "no-store",
+    });
     const data = await res.json().catch(() => null);
+    if (res.status === 404) throw new DossieNaoEncontradoError(apiErrorMessage(data, "Registro não encontrado."));
     if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao buscar dossiê (HTTP ${res.status})`));
-    return data;
+    return data as Dossie;
   },
 
   /**
-   * Etapa 2: Reexecuta uma consulta e obtém o relatório de determinismo comparativo.
+   * Etapa 2: refaz uma consulta registrada e a compara com o registro. A tela
+   * usa `acervo_atual` ("o acervo mudou desde a consulta?"); `mesmo_contexto`
+   * reenvia o prompt gravado e mede o determinismo do modelo.
    */
-  async reexecutarConsulta(queryId: string, modo: "mesmo_contexto" | "acervo_atual" = "mesmo_contexto") {
+  async reexecutarConsulta(
+    queryId: string,
+    modo: "mesmo_contexto" | "acervo_atual" = "mesmo_contexto",
+  ): Promise<RelatorioDeterminismo> {
     const res = await fetch(`${API_BASE_URL}/api/reproducibility/${encodeURIComponent(queryId)}/reexecute`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ modo }),
     });
     const data = await res.json().catch(() => null);
+    if (res.status === 404) throw new DossieNaoEncontradoError(apiErrorMessage(data, "Registro não encontrado."));
+    if (res.status === 409) throw new DossieAdulteradoError(apiErrorMessage(data, "O registro não confere."));
     if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao reexecutar consulta (HTTP ${res.status})`));
-    return data;
+    return data as RelatorioDeterminismo;
   },
 
   /**

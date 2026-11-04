@@ -32,6 +32,10 @@ export interface AuditMessage {
   docsRemovidos?: string[];
   /** Identificador do dossiê de reprodutibilidade no backend (Etapa 2, Diferencial #3). */
   queryId?: string;
+  /** A consulta terminou, mas o backend não conseguiu gravar o dossiê (`query_id:
+   *  null` no fim do stream). Sem esta marca, "falhou ao registrar" seria
+   *  indistinguível de "parecer anterior ao registro", que também não tem `queryId`. */
+  registroFalhou?: boolean;
 }
 
 export interface AuditMeta {

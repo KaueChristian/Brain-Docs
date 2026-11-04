@@ -4,6 +4,7 @@ import { pathToFileURL } from "url";
 import { registerFileHandlers } from "./ipc/files";
 import { ensureDataDirs, registerDirHandlers } from "./ipc/dirs";
 import { registerBackendHandlers, startBackend, stopBackend } from "./backend";
+import { registrarZoom } from "./zoom";
 
 app.setName("Brain-Docs");
 // No Windows, sem um AppUserModelID próprio a barra de tarefas agrupa a janela
@@ -72,6 +73,7 @@ const createWindow = () => {
   }
 
   window.menuBarVisible = false;
+  registrarZoom(window);
 };
 
 // Encerra o uvicorn (e a árvore de processos dele) junto com o app. `quit` cobre

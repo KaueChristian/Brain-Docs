@@ -11,6 +11,7 @@ import { useTextoSuave } from "@/hooks/useTextoSuave";
 import type { AuditMessage, FonteConsultada } from "@/types/audit";
 import { AnswerMarkdown, CARET_SENTINEL } from "./AnswerMarkdown";
 import { TrilhaGatilho, TrilhaPainel, TrilhaViva } from "./TrilhaAuditoria";
+import { RegistroParecer } from "@/features/registro/RegistroParecer";
 import type { EtapaViva } from "./trilha";
 
 /** Largura máxima das respostas e dos balões, em relação à coluna da conversa. */
@@ -115,7 +116,7 @@ export const MensagemParecer = ({
   return (
     <Resposta animar={!semEntrada} acoes={<AcoesParecer texto={mensagem.content} fixas={ultima} />}>
       <CartaoParecer animar={!semEntrada}>
-        <CardContent className={cn("block px-[22px] pt-[18px]", temFontes || temTrilha ? "pb-3.5" : "pb-[18px]")}>
+        <CardContent className="block px-[22px] pt-[18px] pb-3.5">
           <AnswerMarkdown content={mensagem.content} />
         </CardContent>
         {temRemovidos && (
@@ -130,8 +131,8 @@ export const MensagemParecer = ({
             </span>
           </p>
         )}
-        {(temFontes || temTrilha) && (
-          <RodapeCartao>
+        <RodapeCartao>
+          {(temFontes || temTrilha) && (
             <Collapsible onOpenChange={aoAbrirTrilha}>
               <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
                 {temFontes && <FontesConsultadas fontes={mensagem.fontes!} removidos={mensagem.docsRemovidos} />}
@@ -139,8 +140,10 @@ export const MensagemParecer = ({
               </div>
               {temTrilha && <TrilhaPainel ref={painelRef} trilha={mensagem.trilha!} />}
             </Collapsible>
-          </RodapeCartao>
-        )}
+          )}
+          {/* Diferencial #3: o registro da consulta, o laudo e a conferência. */}
+          <RegistroParecer mensagem={mensagem} separado={temFontes || temTrilha} />
+        </RodapeCartao>
       </CartaoParecer>
     </Resposta>
   );

@@ -27,8 +27,11 @@
  * O tema claro é este bloco; o escuro é o `.dark` logo abaixo, que troca SÓ os
  * valores. A classe `dark` vai no <html> (ver `context/ThemeContext.tsx` e o
  * script do `index.html`, que a aplica antes da primeira pintura).
+ * `.tema-claro` devolve os valores claros a um trecho da página mesmo com o
+ * escuro ligado: é o papel do laudo impresso (`features/registro/LaudoDialog`).
  */
-:root {
+:root,
+.tema-claro {
   color-scheme: light;
 
   /* Painel central da conversa. */
@@ -356,6 +359,43 @@
     line-height: 1.4;
     letter-spacing: 0.12em;
     text-transform: uppercase;
+  }
+}
+
+/*
+ * Laudo da consulta em PDF (`files:savePdf` imprime a própria página). Na tela a
+ * cópia para impressão não aparece; no papel só ela aparece — a interface, o
+ * diálogo e os portais somem. A trava de rolagem do diálogo (altura fixa e
+ * `overflow: hidden` no html/body) cortaria o laudo na primeira página.
+ */
+.laudo-impressao {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 18mm 17mm 16mm;
+  }
+
+  /* `color-scheme: dark` (tema escuro) pinta a margem da folha de escuro, por
+     fora do fundo do body: o papel é sempre claro. */
+  html,
+  body {
+    color-scheme: light !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+
+  body > :not(.laudo-impressao) {
+    display: none !important;
+  }
+
+  .laudo-impressao {
+    display: block;
+    color: var(--foreground);
+    font-family: var(--font-serif);
   }
 }
 

@@ -65,6 +65,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const mudarPara = useCallback((novo: Tema) => {
     if (novo === temaRef.current) return;
+    // O destino já vale como "tema atual": uma segunda troca que chegue antes de
+    // a transição aplicar esta (o sistema indo e voltando) compara com ele. Antes
+    // ela comparava com o tema velho, era descartada, e a tela ficava no errado.
+    temaRef.current = novo;
     comTransicao(() => {
       // Classe do <html> E estado (o ícone sol/lua) mudam DENTRO da transição:
       // se o React atualizasse depois, a foto "nova" sairia com o ícone velho.
@@ -75,11 +79,24 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const consulta = consultaEscuro();
+    // Ao imprimir (o laudo em PDF, `files:savePdf`) o Chromium passa a responder
+    // "tema claro" e volta ao fim: não é o sistema mudando, e seguir isso trocaria
+    // o tema da tela no meio da impressão. Medido: beforeprint → claro →
+    // afterprint → escuro.
+    let imprimindo = false;
+    const aoImprimir = () => (imprimindo = true);
+    const aoTerminarImpressao = () => (imprimindo = false);
     const aoMudarSistema = (e: MediaQueryListEvent) => {
-      if (lerEscolha() === null) mudarPara(e.matches ? "escuro" : "claro");
+      if (!imprimindo && lerEscolha() === null) mudarPara(e.matches ? "escuro" : "claro");
     };
     consulta.addEventListener("change", aoMudarSistema);
-    return () => consulta.removeEventListener("change", aoMudarSistema);
+    window.addEventListener("beforeprint", aoImprimir);
+    window.addEventListener("afterprint", aoTerminarImpressao);
+    return () => {
+      consulta.removeEventListener("change", aoMudarSistema);
+      window.removeEventListener("beforeprint", aoImprimir);
+      window.removeEventListener("afterprint", aoTerminarImpressao);
+    };
   }, [mudarPara]);
 
   const alternar = useCallback(() => {

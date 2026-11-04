@@ -24,6 +24,18 @@ export const fileService = {
     return window.electron.files.save(options);
   },
 
+  /**
+   * Grava a página atual como PDF. Fora do Electron (Vite aberto num navegador)
+   * não há essa ponte: cai na impressão do navegador, que oferece "Salvar como PDF".
+   */
+  async savePdf(defaultName: string): Promise<SaveFileResult> {
+    if (!window.electron?.files.savePdf) {
+      window.print();
+      return { canceled: false };
+    }
+    return window.electron.files.savePdf({ defaultName });
+  },
+
   read(filePath: string): Promise<string> {
     return window.electron.files.read(filePath);
   },

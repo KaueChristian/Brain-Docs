@@ -26,3 +26,8 @@ def pastas_de_dados_temporarias(tmp_path, monkeypatch):
     # O dossiê pergunta ao Ollama o digest do modelo; nos testes isso só gastaria
     # o timeout de rede (e dependeria de o Ollama estar no ar).
     monkeypatch.setattr("api.routes.obter_digest_modelo", lambda *_a, **_k: None)
+    # Idem para a chamada crua que isola a síntese do cache de prompt: é HTTP
+    # direto ao Ollama. Quem testa a ordem "isolar -> sintetizar" troca este
+    # no-op por um gravador (ver `test_isolar_sintese.py`).
+    monkeypatch.setattr("api.routes.isolar_sintese", lambda *_a, **_k: True)
+    monkeypatch.setattr("data_processing.reproducibility.isolar_sintese", lambda *_a, **_k: True)

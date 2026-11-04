@@ -27,6 +27,9 @@ interface ElectronAPI {
 
     save(options: SaveFileOptions): Promise<SaveFileResult>;
 
+    /** Imprime a página atual em PDF (CSS de impressão) e grava onde o usuário escolher. */
+    savePdf(options?: { defaultName?: string }): Promise<SaveFileResult>;
+
     read(filePath: string): Promise<string>;
 
     readBytes(filePath: string): Promise<Uint8Array<ArrayBuffer>>;
