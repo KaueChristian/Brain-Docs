@@ -1,0 +1,1 @@
+"""Modelos de banco de dados do Brain-Docs."""

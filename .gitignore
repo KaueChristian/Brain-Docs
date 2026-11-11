@@ -1,0 +1,129 @@
+# Environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+chroma_db/
+
+# APIs, Secrets and Keys (Very Important)
+secrets.json
+*.key
+*.pem
+credentials.json
+client_secret.json
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Jupyter Notebook
+.ipynb_checkpoints/
+
+# Logs and Databases
+*.log
+*.sqlite3
+*.db
+
+# Distribution / packaging
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtualenv
+.Python
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Unit test / coverage reports
+.pytest_cache/
+htmlcov/
+.tox/
+.nox/
+.coverage
+.coverage.*
+
+# Type checking
+.mypy_cache/
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# IDEs and Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# === Node.js & React (Frontend) ===
+node_modules/
+dist/
+build/
+# frontend/build/ NÃO é saída de compilação: guarda o ícone do aplicativo e a logo de
+# origem (lidos em tempo de execução pelo Electron e pelo electron-builder).
+!frontend/build/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.eslintcache
+
+# === Vite Environment Variables ===
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# === RAG & Armazenamentos Locais Específicos ===
+local_store/
+
+# === Documentos de Auditoria (Data) ===
+data/raw_pdfs/
+data/user_data/audits/*/
+data/structured/
+
+# bancos de vetores RAG locais (tamanho massivo e re-indexável)
+data/chromadb_store/
+data/parent_store/
+data/ingest_journal/
+data/cache/
+data/audit_logs/
+# coordenadas das palavras (ING-9) — regeradas na ingestão
+data/coords_store/
+# backups de índice feitos antes de reindexar (VALIDATION_PROTOCOL §3)
+data/*.bak-*/
+# corpus sintético de validação — o gerador é que é versionado,
+# em backend/tools/gerar_corpus_validacao.py
+data/corpus_validacao/
+
+# Caso a pasta data tenha um .gitkeep para manter a estrutura da pasta, vamos não ignorá-lo:
+!data/.gitkeep
+!data/**/.gitkeep
+
+# === Documentação de planejamento (Fases 1-6 + BRAINDOCS.docx) ===
+# Passou a subir pro repo em 05/09/2026: PROJECT_CONTEXT.md referencia estes
+# arquivos diretamente, e um repositório clonado do zero ficaria com links
+# quebrados se eles continuassem fora do controle de versão.

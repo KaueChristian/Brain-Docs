@@ -1,0 +1,445 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/* Fontes empacotadas no app (fontsource), nunca de CDN: a execução é 100%
+   local e a interface precisa abrir sem rede. */
+@import "@fontsource-variable/cormorant-garamond";
+@import "@fontsource-variable/cormorant-garamond/wght-italic.css";
+@import "@fontsource-variable/lora";
+@import "@fontsource-variable/lora/wght-italic.css";
+@import "@fontsource-variable/jetbrains-mono";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * Tokens do shadcn.
+ *
+ * Os componentes de `components/ui/` só falam este vocabulário (`bg-card`,
+ * `text-muted-foreground`, `border-input`, `ring-ring`...). A identidade do
+ * Brain-Docs entra mudando os VALORES abaixo, nunca inventando nomes de cor
+ * paralelos: um token que o shadcn não conhece deixa de funcionar em qualquer
+ * componente que o CLI gerar depois (foi o que aconteceu com `text-primary` no
+ * botão e com o diálogo, quando a paleta própria substituiu estes nomes).
+ *
+ * Valores medidos nas capturas de referência da interface (set/2026): fundos em
+ * cinza neutro, papel quente só no cartão da resposta, um único verde.
+ * O tema claro é este bloco; o escuro é o `.dark` logo abaixo, que troca SÓ os
+ * valores. A classe `dark` vai no <html> (ver `context/ThemeContext.tsx` e o
+ * script do `index.html`, que a aplica antes da primeira pintura).
+ * `.tema-claro` devolve os valores claros a um trecho da página mesmo com o
+ * escuro ligado: é o papel do laudo impresso (`features/registro/LaudoDialog`).
+ */
+:root,
+.tema-claro {
+  color-scheme: light;
+
+  /* Painel central da conversa. */
+  --background: #f2f2f2;
+  --foreground: #201e1f;
+
+  /* Cartão da resposta, campo da pergunta, diálogo. */
+  --card: #fbfaf8;
+  --card-foreground: var(--foreground);
+  --popover: #fbfaf8;
+  --popover-foreground: var(--foreground);
+
+  /* O verde da marca: ação, trilha, selo de fonte, barra da resposta. */
+  --primary: #2f6a5a;
+  --primary-foreground: #f6faf8;
+
+  /* Barra lateral, balão do usuário, rodapé do campo. */
+  --secondary: #e9e9e9;
+  --secondary-foreground: var(--foreground);
+  --muted: #e9e9e9;
+  --muted-foreground: #686866;
+
+  /* Item sob o cursor. */
+  --accent: #e0e0e0;
+  --accent-foreground: var(--foreground);
+
+  --destructive: #b42318;
+  --destructive-foreground: #ffffff;
+
+  /* Divisores entre regiões; campos usam `--input`. */
+  --border: #cbcbc9;
+  --input: #cacac8;
+  --ring: #2f6a5a;
+
+  --radius: 0.25rem;
+
+  --sidebar: var(--secondary);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--accent-foreground);
+  --sidebar-border: #c9c9c9;
+  --sidebar-ring: var(--ring);
+
+  /* Achado de auditoria (desvio material): a única cor além do verde, e só onde
+     significa "olhe aqui", nunca como enfeite. Não existe no shadcn: é um token
+     do projeto, declarado do mesmo jeito (variável + mapeamento abaixo). */
+  --achado: #b45309;
+  --achado-foreground: #fffaf3;
+
+  /* A logo: a única peça que pode se destacar do resto. No claro é a tinta do
+     texto; no escuro, um verde-gelo claro (ver `.dark`). */
+  --marca: var(--foreground);
+}
+
+/*
+ * Tema escuro: suave de propósito. Nada de preto nem de branco puros — fundo em
+ * cinza-esverdeado escuro, texto em branco quente (contraste ~10,8:1 contra ~15
+ * que um branco puro daria) — e os mesmos papéis de superfície do tema claro:
+ * a barra lateral é a mais funda, o painel fica no meio e o cartão da resposta
+ * sobe um degrau. O verde da marca clareia (o #2f6a5a do claro apagaria em
+ * texto sobre fundo escuro) e continua sendo o único acento; `--achado` segue
+ * como a única outra cor. Contrastes conferidos (WCAG): texto ≥ 9,7:1,
+ * `muted-foreground` ≥ 5:1 em todas as superfícies, verde como texto ≥ 6:1.
+ */
+.dark {
+  color-scheme: dark;
+
+  --background: #212322;
+  --foreground: #d6d5d1;
+
+  --card: #292b2a;
+  --card-foreground: var(--foreground);
+  --popover: #2c2e2d;
+  --popover-foreground: var(--foreground);
+
+  --primary: #7db3a1;
+  --primary-foreground: #14221e;
+
+  /* Balão do usuário e rodapé do campo: um degrau acima do painel (no claro
+     são um degrau abaixo — no escuro a superfície "elevada" é a mais clara). */
+  --secondary: #2a2c2b;
+  --secondary-foreground: var(--foreground);
+  --muted: #262827;
+  --muted-foreground: #9a9a96;
+
+  --accent: #303332;
+  --accent-foreground: var(--foreground);
+
+  --destructive: #e5857a;
+  --destructive-foreground: #2a1210;
+
+  --border: #383b39;
+  --input: #3d403e;
+  --ring: #7db3a1;
+
+  --sidebar: #1a1c1b;
+  --sidebar-border: #2e312f;
+
+  --achado: #d9a35f;
+  --achado-foreground: #2a1c08;
+
+  --marca: #cfeadf;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --color-achado: var(--achado);
+  --color-achado-foreground: var(--achado-foreground);
+  --color-marca: var(--marca);
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/*
+ * Três vozes tipográficas, cada uma com um trabalho:
+ *   serif   (Lora)                — o corpo: parecer, pergunta, listas, botões;
+ *   heading (Cormorant Garamond)  — marca e títulos de tela;
+ *   mono    (JetBrains Mono)      — rótulos e referências a conferir: arquivo,
+ *                                   página, tempo, modelo, quem fala.
+ * `font-sans` fica como pilha do sistema, sem uso: o corpo é serif de propósito,
+ * então o `html` aplica `font-serif` em vez do `font-sans` do template.
+ */
+@theme {
+  --font-sans: ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Lora Variable", Georgia, "Times New Roman", serif;
+  --font-heading: "Cormorant Garamond Variable", Georgia, "Times New Roman", serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "Cascadia Mono", monospace;
+
+  /* Uma curva de saída para tudo que entra ou muda de lugar (forte no começo,
+     assenta devagar) e uma de entrada-e-saída para o que vai e volta. Mantê-las
+     iguais em todos os componentes é o que faz o movimento parecer de uma
+     peça só. */
+  --ease-saida: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-vai-volta: cubic-bezier(0.65, 0, 0.35, 1);
+
+  /* Cursor de digitação: piscar de terminal (troca seca, 1,06s). */
+  --animate-cursor: cursor 1.06s steps(1, end) infinite;
+
+  @keyframes cursor {
+    0%, 50% { opacity: 1; }
+    50.01%, 100% { opacity: 0; }
+  }
+
+  /* Entrada de mensagem, item de lista e cartão: sobe 6px e aparece. */
+  --animate-surgir: surgir 340ms var(--ease-saida) both;
+
+  @keyframes surgir {
+    from { opacity: 0; transform: translateY(6px); }
+  }
+
+  /* Só o esmaecer, para o que já está no lugar certo (a resposta que acabou de
+     ser emitida assume o lugar da que estava sendo escrita sem repetir a
+     subida, que apareceria como um tranco). */
+  --animate-aparecer: aparecer 260ms ease-out both;
+
+  @keyframes aparecer {
+    from { opacity: 0; }
+  }
+
+  /* A barra verde do cartão da resposta é traçada de cima para baixo, como a
+     régua que se tira ao fechar uma coluna do papel de trabalho. */
+  --animate-regua: regua 620ms var(--ease-saida) both;
+
+  @keyframes regua {
+    from { transform: scaleY(0); }
+  }
+
+  /* Destaque do trecho citado no leitor de documentos: a faixa é passada da
+     esquerda para a direita, linha a linha, como o marca-texto sobre o papel. */
+  --animate-marcar: marcar 460ms var(--ease-saida) both;
+
+  @keyframes marcar {
+    from { transform: scaleX(0); }
+  }
+
+  /* Tickmark da trilha: o traço é desenhado como caneta sobre papel. */
+  --animate-tick: tick 420ms var(--ease-saida) both;
+
+  @keyframes tick {
+    from { stroke-dashoffset: 22; }
+    to { stroke-dashoffset: 0; }
+  }
+
+  /* Brilho que percorre o texto da etapa em andamento. */
+  --animate-varredura: varredura 2.2s linear infinite;
+
+  @keyframes varredura {
+    from { background-position: 100% 0; }
+    to { background-position: -100% 0; }
+  }
+
+  /* Três pontos que se acendem em sequência: "consultando". */
+  --animate-ponto: ponto 1.2s var(--ease-vai-volta) infinite;
+
+  @keyframes ponto {
+    0%, 70%, 100% { opacity: 0.25; transform: scale(0.8); }
+    35% { opacity: 1; transform: scale(1); }
+  }
+
+  /* Anel que gira em volta do botão de parar enquanto o parecer é redigido. */
+  --animate-giro: giro 1.4s linear infinite;
+
+  @keyframes giro {
+    to { transform: rotate(1turn); }
+  }
+
+  /* Barra indeterminada da importação de documento. */
+  --animate-indeterminado: indeterminado 1.3s var(--ease-saida) infinite;
+
+  @keyframes indeterminado {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(250%); }
+  }
+
+  /* Ponto de status: onda que se expande e some. */
+  --animate-onda: onda 2.4s ease-out infinite;
+
+  @keyframes onda {
+    0% { transform: scale(1); opacity: 0.55; }
+    70%, 100% { transform: scale(2.6); opacity: 0; }
+  }
+}
+
+/*
+ * Troca de tema: fade entre a tela de antes e a de depois (View Transitions, ver
+ * `comTransicao` em `context/ThemeProvider.tsx`). Curta e com a curva de ida e
+ * volta do resto da interface: a mudança é percebida, não esperada. Só `root`
+ * existe aqui — não há `view-transition-name` em nenhum outro elemento, então a
+ * página inteira faz um único cross-fade.
+ */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 320ms;
+  animation-timing-function: var(--ease-vai-volta);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  html {
+    font-family: var(--font-serif);
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    margin: 0;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--primary) 22%, transparent);
+  }
+
+  /* Barra de rolagem como nas capturas de referência: trilho transparente e um
+     cursor de 10px arredondado, no tom dos divisores. Usa os pseudo-elementos
+     do WebKit de propósito: com `scrollbar-width`/`scrollbar-color` o Chromium
+     ignora a largura e o raio daqui. */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--border);
+    border-radius: 5px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in oklab, var(--border), var(--foreground) 22%);
+  }
+}
+
+/* Rótulo de interface: monoespaçada, caixa-alta, espaçada. É o que separa
+   "o que o sistema diz" (serif) de "a referência a conferir" (mono). A cor
+   fica por conta de quem usa (`text-muted-foreground`, `text-primary`...).
+   Mora na camada `components`, não em `@utility`: assim `tracking-*` e
+   `text-*` aplicados junto sempre vencem, em vez de depender da ordem em que
+   o Tailwind emite as duas regras. */
+@layer components {
+  .rotulo {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    line-height: 1.4;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+}
+
+/*
+ * Laudo da consulta em PDF (`files:savePdf` imprime a própria página). Na tela a
+ * cópia para impressão não aparece; no papel só ela aparece — a interface, o
+ * diálogo e os portais somem. A trava de rolagem do diálogo (altura fixa e
+ * `overflow: hidden` no html/body) cortaria o laudo na primeira página.
+ */
+.laudo-impressao {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 18mm 17mm 16mm;
+  }
+
+  /* `color-scheme: dark` (tema escuro) pinta a margem da folha de escuro, por
+     fora do fundo do body: o papel é sempre claro. */
+  html,
+  body {
+    color-scheme: light !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+
+  body > :not(.laudo-impressao) {
+    display: none !important;
+  }
+
+  .laudo-impressao {
+    display: block;
+    color: var(--foreground);
+    font-family: var(--font-serif);
+  }
+}
+
+/* Texto da etapa em andamento: um brilho varrendo da direita para a esquerda. */
+@utility texto-varredura {
+  background-image: linear-gradient(
+    90deg,
+    var(--muted-foreground) 0%,
+    var(--muted-foreground) 40%,
+    var(--foreground) 50%,
+    var(--muted-foreground) 60%,
+    var(--muted-foreground) 100%
+  );
+  background-size: 200% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: var(--animate-varredura);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .animate-cursor {
+    animation: none;
+  }
+
+  .texto-varredura {
+    color: var(--muted-foreground);
+    background: none;
+  }
+}
