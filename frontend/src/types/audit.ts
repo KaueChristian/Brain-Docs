@@ -1,4 +1,4 @@
-import type { ChatStage } from "@/services/apiService";
+import type { ChatStage, ParecerEstruturado } from "@/services/apiService";
 
 /** Uma etapa concluída da consulta, como ficou registrada junto do parecer. */
 export interface EtapaRegistrada {
@@ -36,6 +36,11 @@ export interface AuditMessage {
    *  null` no fim do stream). Sem esta marca, "falhou ao registrar" seria
    *  indistinguível de "parecer anterior ao registro", que também não tem `queryId`. */
   registroFalhou?: boolean;
+  /** Etapa 3 (PRM-3): o parecer estruturado e conferido — estado da evidência,
+   *  cada trecho citado com arquivo, página e coordenadas. É o que a Etapa 4 vai
+   *  usar para abrir o PDF e destacar o trecho. Ausente nos pareceres anteriores
+   *  e na rota tabular. */
+  parecer?: ParecerEstruturado;
 }
 
 export interface AuditMeta {

@@ -5,6 +5,9 @@ O llama3.1 entrou em laço de repetição (uma resposta de 28 min) e o backend
 passou a limitar a geração em `OLLAMA_NUM_PREDICT`. O Ollama informa o corte
 com `done_reason: "length"`; a resposta cortada ganha um aviso explícito em vez
 de chegar à tela parecendo completa.
+
+Desde a Etapa 3 (PRM-3) o modelo responde em JSON: cortado, o JSON chega
+incompleto, e o parecer é montado com o que chegou — dizendo isso.
 """
 from unittest.mock import MagicMock, patch
 
@@ -14,6 +17,7 @@ from langchain_core.messages import AIMessage
 
 from api import routes
 from main import app
+from tests.apoio import parecer_json, recuperacao
 
 client = TestClient(app)
 
@@ -32,22 +36,29 @@ def _chat_semantico(resposta_llm):
     llm = MagicMock()
     decisao = MagicMock(destination="SEMANTIC", reasoning="teste")
     llm.with_structured_output.return_value.invoke.return_value = decisao
-    llm.invoke.side_effect = [AIMessage(content="pergunta reformulada"), resposta_llm]
+    # O histórico abaixo é só a pergunta atual repetida (como a tela mandava):
+    # o CTX-2 a remove, então não há reescrita e a única chamada é a síntese.
+    llm.invoke.side_effect = [resposta_llm]
     doc = Document(page_content="CLÁUSULA TERCEIRA - DA VIGÊNCIA ...",
                    metadata={"nome_arquivo": "CONTRATO_045_2024.pdf", "pagina": 2})
     with patch("api.routes.get_llm", return_value=llm), \
-         patch("api.routes.retrieve_relevant_documents", return_value=[doc]):
+         patch("api.routes.recuperar_documentos", return_value=recuperacao(doc)):
         return client.post("/api/chat", json={"question": "Qual a vigência?", "history": [
             {"role": "user", "content": "Qual a vigência?"}]}).json()
 
 
 def test_resposta_cortada_recebe_aviso():
-    data = _chat_semantico(_mensagem("## Parecer\nDesvios Materiais Desvios Materiais", "length"))
+    cortado = '{"parecer": "Desvios Materiais Desvios Materiais Desvios'
+    data = _chat_semantico(_mensagem(cortado, "length"))
     assert "Parecer interrompido" in data["answer"]
     assert str(routes.settings.OLLAMA_NUM_PREDICT) in data["answer"]
+    # o que chegou a ser gerado aparece, e a recuperação do JSON incompleto é declarada
+    assert "Desvios Materiais Desvios" in data["answer"]
+    assert "veio incompleta" in data["answer"]
 
 
 def test_resposta_completa_nao_recebe_aviso():
-    data = _chat_semantico(_mensagem("## Parecer\nVigência até 31/12/2025.", "stop"))
+    data = _chat_semantico(_mensagem(parecer_json("Vigência até 31/12/2025."), "stop"))
     assert "Parecer interrompido" not in data["answer"]
-    assert data["answer"].endswith("31/12/2025.")
+    assert "Vigência até 31/12/2025." in data["answer"]
+    assert data["parecer"]["parecer"] == "Vigência até 31/12/2025."

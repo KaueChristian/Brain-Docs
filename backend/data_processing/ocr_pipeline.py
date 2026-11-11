@@ -40,6 +40,8 @@ from langchain_community.docstore.document import Document
 from doctr.io import DocumentFile
 from doctr.models import ocr_predictor
 
+from data_processing.preprocessamento_ocr import Transformacao, preprocessar_pagina
+
 _predictor = None
 
 # Volume minimo de texto nativo para a pagina sequer ser avaliada (ING-1, sinal 1).
@@ -185,8 +187,14 @@ def _palavras_nativas(page) -> List[PalavraPosicionada]:
     return palavras
 
 
-def _palavras_ocr(page_result) -> List[PalavraPosicionada]:
-    """Palavras do docTR. `word.geometry` ja vem normalizado em 0..1 (ING-9)."""
+def _palavras_ocr(page_result, transformacao: Optional[Transformacao] = None) -> List[PalavraPosicionada]:
+    """
+    Palavras do docTR. `word.geometry` ja vem normalizado em 0..1 (ING-9).
+
+    ING-2: se a pagina foi girada para corrigir a inclinacao, o docTR devolve
+    as caixas no enquadramento da imagem GIRADA; `transformacao` as leva de
+    volta a pagina original, que e onde o destaque sera desenhado.
+    """
     palavras = []
     for block in page_result.blocks:
         for line in block.lines:
@@ -195,6 +203,8 @@ def _palavras_ocr(page_result) -> List[PalavraPosicionada]:
                 if not texto:
                     continue
                 (x0, y0), (x1, y1) = word.geometry
+                if transformacao is not None:
+                    x0, y0, x1, y1 = transformacao.para_original(float(x0), float(y0), float(x1), float(y1))
                 palavras.append(
                     PalavraPosicionada(texto=texto, x0=float(x0), y0=float(y0), x1=float(x1), y1=float(y1))
                 )
@@ -269,17 +279,24 @@ def extrair_paginas(file_stream, verificar: Optional[Callable[[], None]] = None)
         imagens = DocumentFile.from_pdf(file_bytes)
         predictor = get_ocr_predictor()
         paginas_ocr = []
+        transformacoes = []
         for inicio in range(0, len(indices_para_ocr), LOTE_OCR):
             verificar()
             lote = indices_para_ocr[inicio:inicio + LOTE_OCR]
-            paginas_ocr.extend(predictor([imagens[i] for i in lote]).pages)
+            # ING-2: denoise / deskew / binarizacao antes do OCR (cada um por config).
+            preparadas = [preprocessar_pagina(imagens[i]) for i in lote]
+            for i, (_, transf) in zip(lote, preparadas):
+                if transf.passos:
+                    print(f"      [OCR Pipeline] página {i + 1}: {', '.join(transf.passos)}")
+            transformacoes.extend(t for _, t in preparadas)
+            paginas_ocr.extend(predictor([img for img, _ in preparadas]).pages)
 
-        for i, page_result in zip(indices_para_ocr, paginas_ocr):
+        for i, page_result, transf in zip(indices_para_ocr, paginas_ocr, transformacoes):
             texto_ocr = sanitizar_texto(_texto_ocr(page_result))
             if texto_ocr:
                 paginas[i].texto = texto_ocr
                 paginas[i].origem = "ocr"
-                paginas[i].palavras = _palavras_ocr(page_result)
+                paginas[i].palavras = _palavras_ocr(page_result, transf)
             else:
                 # Nem nativo nem OCR produziram algo legivel: aproveita o cru.
                 paginas[i].texto = sanitizar_texto(paginas[i].texto_nativo_cru)

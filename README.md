@@ -48,7 +48,8 @@ Parsers responsáveis por preparar os documentos para vetorização no ChromaDB:
 - `frontend/src/components`: Componentes de UI reutilizáveis. `components/ui/` guarda os componentes do **shadcn** (estilo `base-vega`, sobre o Base UI); o que não é shadcn (ex.: `Marca.tsx`) fica fora dessa pasta.
 - `frontend/src/context`: Contextos, Providers e Hooks de informações globais.
 - `frontend/src/features`: Seções de UI separadas para legibilidade.
-- `frontend/src/layouts`: Layouts de UI.
+- `frontend/src/features/visualizador`: o **leitor de documentos** (Etapa 4, rastreabilidade visual): o PDF do acervo ao lado da conversa (`react-pdf`), aberto na página citada, com o trecho destacado e a justificativa sobre ele. `marcacoes.ts` liga cada citação do parecer ao trecho no PDF.
+- `frontend/src/layouts`: Layouts de UI. `DualPaneLayout.tsx` põe a conversa e o leitor lado a lado.
 - `frontend/src/mock`: Mock de dados para testes.
 - `frontend/src/pages`: Páginas da Aplicação.
 - `frontend/src/types`: Serviços auxiliares limitadas por regras de negócio.
@@ -62,8 +63,8 @@ Parsers responsáveis por preparar os documentos para vetorização no ChromaDB:
 
 - **O tema é o bloco `:root` de `frontend/src/App.css`**, no vocabulário do shadcn (`--background`, `--primary`, `--border`, `--muted-foreground`...). A identidade visual muda os *valores* desses tokens; nunca crie nomes de cor paralelos, porque componentes gerados pelo CLI só entendem os nomes do shadcn. A única cor extra é `--achado` (âmbar, só para desvio material), declarada do mesmo jeito.
 - **Para adicionar um componente:** `cd frontend && npx shadcn@latest add <nome>`. O CLI atual importa o `cn` do pacote `cn` (já é dependência do projeto), então nada precisa ser ajustado depois.
-- **Fontes** (Cormorant Garamond, Lora, JetBrains Mono) vêm empacotadas pelo `@fontsource`, nunca de CDN: o app precisa abrir sem rede.
-- A interface é só clara (não há bloco `.dark`).
+- **Fontes** (Cormorant Garamond, Lora, JetBrains Mono) vêm empacotadas pelo `@fontsource`, nunca de CDN: o app precisa abrir sem rede. Pelo mesmo motivo, os arquivos auxiliares do pdf.js (worker, mapas de caracteres, fontes-padrão, WebAssembly) são copiados para o build (`vite.config.ts`).
+- O tema escuro é o bloco `.dark` de `App.css`, que só troca os valores dos mesmos tokens. As páginas do PDF no leitor ficam sempre em papel claro.
 
 ---
 
@@ -116,7 +117,16 @@ ollama pull nomic-embed-text
 
    # Janela de contexto e teto de tokens por resposta (padrões)
    # OLLAMA_NUM_CTX=16384
-   # OLLAMA_NUM_PREDICT=1536
+   # OLLAMA_NUM_PREDICT=2048
+
+   # Etapa 3 (padrões medidos; ver PROJECT_CONTEXT.md §3 e §7 antes de mudar)
+   # RELEVANCE_MIN_SCORE=0.87        # abaixo disso o documento não entra no contexto; sem nenhum, o sistema se abstém
+   # RELEVANCE_LEXICAL_WEIGHT=0.3    # peso da cobertura lexical (BM25) na relevância
+   # HISTORY_TOKEN_BUDGET=1200       # histórico da conversa enviado ao modelo
+   # HISTORY_MAX_MESSAGES=6
+   # OCR_DESKEW=true                 # corrige a inclinação de página escaneada antes do OCR
+   # OCR_DENOISE=false
+   # OCR_BINARIZE=false
 
    # Banco de dados local (SQLite, sem servidor) — só precisa mudar se quiser outro caminho
    # DATABASE_URL=sqlite:///../data/braindocs.db
@@ -153,7 +163,7 @@ ollama pull nomic-embed-text
 
 ```bash
 cd frontend
-npm install      # somente na primeira vez
+npm install      # na primeira vez e sempre que o package.json mudar (a Etapa 4 acrescentou o react-pdf)
 npm run build    # somente na primeira vez ou quando houver mudanças fora do /src/
 npm run dev
 ```
@@ -175,6 +185,21 @@ O **Ollama continua sendo pré-requisito manual**: precisa estar rodando, com os
    - **CSV / JSON** → salvo em `data/structured/` para o agente Pandas.
 4. Após o retorno de sucesso, use o **Terminal de Consulta** para fazer perguntas. O agente ReAct decide automaticamente se busca nos documentos textuais (RAG), executa cálculos com o DataFrame das planilhas, ou se atua em modo híbrido comparando os dois.
 
+#### Cada auditoria consulta só o próprio acervo
+
+- As perguntas de uma auditoria usam **só os documentos do "Acervo da auditoria"** (a lista na barra lateral): os PDFs e TXTs na busca, e as planilhas CSV/JSON no cálculo. Um documento importado em outra auditoria não entra, mesmo estando no índice. Auditoria sem documentos se abstém na hora.
+- Para usar numa auditoria um documento que já foi importado em outra, importe-o de novo nela. O índice é por nome de arquivo, então as duas auditorias passam a usar a mesma cópia indexada.
+- O registro de cada consulta guarda esse recorte, e a verificação do acervo refaz a busca dentro dele.
+
+#### Conferir uma citação no documento (leitor)
+
+- **Quando o parecer chega, o leitor abre sozinho** ao lado da conversa, no primeiro trecho que o sistema conferiu: o PDF na página certa, o trecho destacado e, colada a ele, uma nota que diz por que ele foi citado. O destaque só aparece com o parecer final (já conferido), nunca com o texto que ainda está sendo escrito.
+- **Verde é fundamento** (Base Normativa); **âmbar é achado** (Desvios Materiais), com o motivo do desvio na nota.
+- Em cada item citado do parecer, o selo **"trecho conferido no documento ↗"** abre aquele trecho. No leitor, as setas **↑ ↓** andam pelos trechos citados (inclusive de outros documentos), o clique num destaque o traz para o foco e o **×** da nota a fecha (clicar de novo no trecho a reabre).
+- O selo de um PDF em **"Consultados"**, e o documento na lista **"Acervo da auditoria"**, abrem o documento inteiro. Só PDF tem leitor.
+- Um trecho que o sistema **não localizou** abre na página que o modelo indicou, sem destaque, com um aviso de que ela não foi conferida.
+- O leitor mostra a cópia indexada do arquivo (`data/raw_pdfs/`), que é a que o modelo leu. Se ela tiver sido removida, ele avisa que o documento não está mais no acervo.
+
 #### Importar vários arquivos
 
 - O botão **Importar** abre o seletor com **múltipla seleção** (Ctrl/Shift). Os arquivos entram numa fila e são indexados **um por vez**; dá para acrescentar mais enquanto a fila roda. Cada item pode ser cancelado (ou tirado da fila, se ainda estiver esperando). Dois arquivos de mesmo nome não entram na mesma fila.
@@ -187,7 +212,7 @@ O **Ollama continua sendo pré-requisito manual**: precisa estar rodando, com os
 #### Cancelar uma importação e remover documentos
 
 - **Cancelar:** enquanto um arquivo está sendo indexado, o botão **Cancelar** no item "indexando" interrompe o processo e descarta tudo o que já tinha entrado. Um arquivo só passa a valer nas respostas quando a indexação termina por inteiro.
-- **Remover:** passe o cursor sobre um documento em "Importados aqui" e clique na lixeira. A remoção apaga o arquivo do índice (vetores, trechos e coordenadas), a cópia em `data/raw_pdfs/` (ou `data/structured/`) e a entrada de **todas** as auditorias que o listam. Pareceres que se apoiaram nele continuam na tela, marcados como "fonte removida", mas deixam de ser enviados ao modelo como histórico.
+- **Remover:** passe o cursor sobre um documento em "Acervo da auditoria" e clique na lixeira. A remoção apaga o arquivo do índice (vetores, trechos e coordenadas), a cópia em `data/raw_pdfs/` (ou `data/structured/`) e a entrada de **todas** as auditorias que o listam. Pareceres que se apoiaram nele continuam na tela, marcados como "fonte removida", mas deixam de ser enviados ao modelo como histórico.
 - Se o backend cair no meio de uma indexação, o arquivo incompleto é descartado automaticamente na próxima inicialização.
 
 ---

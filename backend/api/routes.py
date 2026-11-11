@@ -1,19 +1,19 @@
 import time
 import os
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
-from fastapi.responses import StreamingResponse, PlainTextResponse
+from fastapi.responses import FileResponse, StreamingResponse, PlainTextResponse
 
 from api.models import ChatRequest, ChatResponse, ChatMessage, SourceItem
 from parsers.pdf_parser import PDFAgent
 from parsers.txt_parser import TXTAgent
 
 from data_processing.vector_ops import (
-    get_parent_document_retriever,
-    retrieve_relevant_documents,
+    Recuperacao,
+    recuperar_documentos,
     invalidate_bm25_cache
 )
 from data_processing import ingest_control
-from data_processing.document_ops import remover_documento
+from data_processing.document_ops import caminho_do_documento, remover_documento
 from data_processing.ingest_control import IngestCancelled, IngestEmAndamento
 from data_processing.token_utils import count_tokens
 from data_processing.pandas_calc import save_structured_file, get_pandas_audit_agent, run_tabular_query, get_all_dataframes
@@ -34,8 +34,26 @@ from data_processing.reproducibility import (
     _calcular_sha256,
 )
 from ai_engine.llm_client import get_llm, isolar_sintese, obter_digest_modelo
-from ai_engine.prompts import get_semantic_system_prompt, get_hybrid_system_prompt
+from ai_engine.prompts import (
+    ARQUIVO_CALCULO,
+    detectar_referencias_nao_evidenciadas,
+    get_semantic_system_prompt,
+    get_hybrid_system_prompt,
+)
+from ai_engine.parecer import (
+    SCHEMA_PARECER,
+    ParecerVerificado,
+    Rascunho,
+    ResultadoSintese,
+    TrechoContexto,
+    finalizar_sintese,
+    parecer_sem_documentos,
+    renderizar_markdown,
+    sintetizar,
+)
+from api.janela import conferir_janela, orcamento_do_contexto, preparar_historico
 from core.config import settings
+from dataclasses import dataclass, field
 
 from langchain_core.tools import Tool
 from langchain_core.prompts import PromptTemplate
@@ -53,7 +71,7 @@ router = APIRouter(
 )
 
 
-def montar_contexto(docs, sources):
+def montar_contexto(docs, sources, orcamento: Optional[int] = None):
     """
     Monta o bloco de contexto entregue ao LLM e devolve `(texto, fontes_usadas)`.
 
@@ -77,11 +95,13 @@ def montar_contexto(docs, sources):
        na lista de fontes. Citar fonte que o modelo nao leu e pior do que
        entregar menos fontes: e uma citacao que a resposta nao sustenta.
 
-    O corte total continua sendo assunto da Etapa 3 (CTX-1/CTX-2, orcamento de
-    tokens e limite de historico). Aqui a garantia e mais estreita: o que for
-    citado foi lido, e o descarte aparece no log em vez de acontecer escondido.
+    CTX-1 (Etapa 3): `orcamento` vem contado por consulta
+    (`api.janela.orcamento_do_contexto`: janela menos resposta, margem,
+    instrucoes, historico e pergunta). Sem ele vale a reserva fixa antiga
+    (`CONTEXT_TOKEN_RESERVE`), mantida so para quem chama sem orcamento.
     """
-    orcamento = settings.OLLAMA_NUM_CTX - settings.CONTEXT_TOKEN_RESERVE
+    if orcamento is None:
+        orcamento = settings.OLLAMA_NUM_CTX - settings.CONTEXT_TOKEN_RESERVE
 
     partes, usadas, total = [], [], 0
     for doc, src in zip(docs, sources):
@@ -254,6 +274,35 @@ def remover_documento_importado(filename: str = Query(..., min_length=1)):
         "indexacao_cancelada": estava_indexando,
         **relatorio,
     }
+
+
+@router.get("/documents/file")
+def abrir_documento_importado(filename: str = Query(..., min_length=1)):
+    """
+    O PDF indexado, para o leitor de documentos da tela (Etapa 4).
+
+    Serve a copia que a ingestao leu (`DATA_DIR`): e dela que sairam o texto que
+    o modelo recebeu e as coordenadas do destaque, entao e ela que precisa
+    aparecer sob o destaque. So PDF -- os demais tipos nao tem pagina nem
+    coordenada para mostrar. O nome nunca vira caminho sem a checagem de
+    contencao (`caminho_do_documento`); o que nao estiver na pasta do acervo e
+    404, sem dizer se existe em outro lugar do disco.
+    """
+    nome = filename.strip()
+    if not nome.lower().endswith(".pdf"):
+        raise HTTPException(status_code=415, detail="Só documentos PDF podem ser abertos no leitor.")
+    caminho = caminho_do_documento(nome)
+    if caminho is None:
+        raise HTTPException(status_code=404, detail=f"O documento '{nome}' não está no acervo.")
+    # `no-store`: reimportar um arquivo com o mesmo nome substitui a copia, e o
+    # leitor nao pode mostrar a versao antiga sob coordenadas da nova.
+    return FileResponse(
+        caminho,
+        media_type="application/pdf",
+        filename=os.path.basename(caminho),
+        content_disposition_type="inline",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/documents")
@@ -433,7 +482,7 @@ def _mensagens(system_content: str, question: str, history: List[ChatMessage]):
     return messages
 
 
-def rotear_pergunta(question: str, history: List[ChatMessage], llm):
+def rotear_pergunta(question: str, history: List[ChatMessage], llm, escopo: Optional[set] = None):
     """
     Decide a ferramenta (TABULAR/SEMANTIC/HYBRID) e aplica o fallback do CTX-4.
     Devolve `(destino, justificativa)`; a justificativa vai para o dossiê de
@@ -441,6 +490,7 @@ def rotear_pergunta(question: str, history: List[ChatMessage], llm):
 
     Era o primeiro bloco do `chat`; virou função para que a rota de streaming
     use exatamente o mesmo roteamento, e não uma cópia que envelhece sozinha.
+    `escopo` (REC-9): "há planilha?" vale para as planilhas DA AUDITORIA.
     """
     chat_history_str = "\n".join([f"{msg.role}: {msg.content}" for msg in history])
 
@@ -489,7 +539,7 @@ Nao retorne nada alem do JSON estruturado.
     # sem nenhuma planilha carregada, a rota antiga encerrava com uma
     # não-resposta definitiva mesmo que a informação estivesse nos PDFs
     # indexados. Degradar para SEMANTIC em vez de travar nesse beco sem saída.
-    if destination == "TABULAR" and not get_all_dataframes():
+    if destination == "TABULAR" and not get_all_dataframes(escopo):
         print("[Roteador] TABULAR selecionado sem planilhas carregadas — reclassificando para SEMANTIC.")
         destination = "SEMANTIC"
         reasoning = f"{reasoning} (reclassificado para SEMANTIC: sem planilhas carregadas)"
@@ -514,7 +564,6 @@ def status():
 
 
 TEMPERATURA_CONSULTA = 0.0
-RESPOSTA_SEM_DOCUMENTOS = "Nao encontrei informacoes relevantes nos documentos disponiveis."
 
 
 def _etapa(nome: str, t0: float, detalhes: Optional[dict] = None) -> EtapaExecucao:
@@ -524,6 +573,99 @@ def _etapa(nome: str, t0: float, detalhes: Optional[dict] = None) -> EtapaExecuc
         duracao_ms=int((time.perf_counter() - t0) * 1000),
         detalhes=detalhes,
     )
+
+
+def _inteiro(valor) -> Optional[int]:
+    try:
+        return int(valor)
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass
+class PromptSintese:
+    """Tudo o que a síntese precisa, montado do mesmo jeito para `/chat`, o stream e a reexecução."""
+    system_content: str
+    docs: list
+    sources: List[SourceItem]
+    contexto: List[TrechoContexto]
+    refs: List[str]
+    janela: dict = field(default_factory=dict)
+
+
+def montar_prompt_sintese(destination: str, question: str, historico: List[ChatMessage], docs,
+                          pandas_answer: Optional[str] = None) -> PromptSintese:
+    """
+    Prompt de sistema da síntese, com o contexto documental cortado no
+    orçamento CONTADO para esta consulta (CTX-1), e os trechos exatos que
+    entraram — é contra eles que a verificação das citações confere (PRM-3).
+    """
+    hibrido = destination == "HYBRID"
+    if hibrido:
+        sem_contexto = get_hybrid_system_prompt("", pandas_answer or "", pergunta=question)
+    else:
+        sem_contexto = get_semantic_system_prompt("", pergunta=question)
+    orcamento = orcamento_do_contexto(sem_contexto, historico, question)
+
+    context_str, sources = montar_contexto(docs, _fontes_dos_documentos(docs), orcamento=orcamento)
+    usados = list(docs[:len(sources)])  # `montar_contexto` corta um prefixo da lista
+
+    if hibrido:
+        system_content = get_hybrid_system_prompt(context_str, pandas_answer or "", pergunta=question)
+        refs = detectar_referencias_nao_evidenciadas(question, "\n".join([context_str or "", pandas_answer or ""]))
+    else:
+        system_content = get_semantic_system_prompt(context_str, pergunta=question)
+        refs = detectar_referencias_nao_evidenciadas(question, context_str)
+
+    contexto = [
+        TrechoContexto(
+            arquivo=src.filename, conteudo=src.content,
+            pagina_inicial=_inteiro((doc.metadata or {}).get("pagina_inicial", src.page)),
+            pagina_final=_inteiro((doc.metadata or {}).get("pagina_final", src.page)),
+        )
+        for doc, src in zip(usados, sources)
+    ]
+    if hibrido and pandas_answer:
+        contexto.append(TrechoContexto(arquivo=ARQUIVO_CALCULO, conteudo=pandas_answer))
+
+    janela = {"orcamento_contexto_cl100k": orcamento, **conferir_janela(system_content, historico, question)}
+    return PromptSintese(system_content, usados, sources, contexto, refs, janela)
+
+
+def parecer_de_abstencao(question: str):
+    """`(markdown, parecer)` da abstenção sem documento pertinente (REC-2), sem chamar o modelo."""
+    parecer = parecer_sem_documentos(detectar_referencias_nao_evidenciadas(question, ""))
+    return renderizar_markdown(parecer), parecer
+
+
+def parecer_de_auditoria_vazia(question: str):
+    """`(markdown, parecer)` da abstenção de uma auditoria sem documentos (REC-9): nem roteia nem busca."""
+    parecer = parecer_sem_documentos(detectar_referencias_nao_evidenciadas(question, ""), auditoria_vazia=True)
+    return renderizar_markdown(parecer), parecer
+
+
+def escopo_da_requisicao(request: ChatRequest) -> Optional[set]:
+    """
+    Os arquivos que esta consulta pode usar (REC-9): os da auditoria, como a tela
+    os listou. None = o índice inteiro (cliente que não informa a auditoria).
+    """
+    if request.documentos is None:
+        return None
+    return {nome.strip() for nome in request.documentos if nome and nome.strip()}
+
+
+def _recuperar(search_query: str, question: str, destination: str, escopo: Optional[set] = None) -> Recuperacao:
+    try:
+        return recuperar_documentos(search_query, filter_query=question, escopo=escopo)
+    except Exception as e:
+        if destination == "SEMANTIC":
+            raise
+        print(f"[chat] Falha ao recuperar documentos, prosseguindo com busca vazia: {e}")
+        return Recuperacao(docs=[], degradacoes=[f"recuperação indisponível: {e}"])
+
+
+def _detalhes_busca(rec: Recuperacao) -> dict:
+    return {"encontrados": len(rec.candidatos), "pertinentes": len(rec.docs), "recuperacao": rec.resumo()}
 
 
 def _registrar_dossie(
@@ -540,6 +682,9 @@ def _registrar_dossie(
     sources=(),
     system_content: str = "",
     cortada: bool = False,
+    resposta_bruta: Optional[str] = None,
+    parecer: Optional[ParecerVerificado] = None,
+    escopo: Optional[set] = None,
 ) -> Optional[str]:
     """
     Grava o dossiê de reprodutibilidade (Diferencial #3) e devolve o `query_id`.
@@ -549,6 +694,11 @@ def _registrar_dossie(
     mesmo assim, o erro vai para o log e `query_id` sai `None` — perder uma
     resposta de 1-2 minutos por falha de disco seria pior para o usuário do que
     uma consulta sem registro, e a tela/laudo mostram a ausência do ID.
+
+    `history` é o histórico que FOI enviado ao modelo (já preparado, CTX-2): é
+    o que a reexecução precisa reenviar. Desde a Etapa 3 o dossiê guarda também
+    o JSON cru do modelo, o parecer conferido e o esquema da saída (PRM-3); desde
+    o REC-9, os documentos da auditoria que a busca podia usar (`escopo`).
     """
     try:
         dossie = DossieConsulta(
@@ -565,6 +715,7 @@ def _registrar_dossie(
                 num_predict=settings.OLLAMA_NUM_PREDICT,
                 system_prompt_sha256=_calcular_sha256(system_content) if system_content else "",
                 llm_digest=obter_digest_modelo(settings.OLLAMA_LLM_MODEL),
+                formato_saida=SCHEMA_PARECER if system_content and resposta_bruta is not None else None,
             ),
             documentos_consultados=[
                 construir_documento_consultado(doc, src) for doc, src in zip(docs, sources)
@@ -574,6 +725,9 @@ def _registrar_dossie(
             foi_cortada=cortada,
             etapas=etapas,
             tempo_total_ms=int((time.perf_counter() - inicio_total) * 1000),
+            resposta_bruta=resposta_bruta,
+            parecer_estruturado=parecer.model_dump() if parecer else None,
+            escopo=sorted(escopo) if escopo is not None else None,
         )
         return salvar_dossie(dossie)
     except Exception as e:
@@ -581,16 +735,31 @@ def _registrar_dossie(
         return None
 
 
+MOTIVO_AUDITORIA_VAZIA = "Auditoria sem documentos importados: o sistema se absteve sem rotear nem buscar (REC-9)."
+
+
 @router.post("/chat", response_model=ChatResponse)
 def chat(request: ChatRequest):
     inicio_total = time.perf_counter()
     llm = get_llm(temperature=TEMPERATURA_CONSULTA)
     question = request.question
-    history = request.history or []
+    # CTX-2: o histórico é preparado uma vez e é o mesmo para tudo daqui em diante.
+    preparado = preparar_historico(request.history, question)
+    history = preparado.mensagens
+    # REC-9: a consulta só usa os documentos da auditoria.
+    escopo = escopo_da_requisicao(request)
+
+    if escopo is not None and not escopo:
+        answer, parecer = parecer_de_auditoria_vazia(question)
+        query_id = _registrar_dossie(
+            question=question, history=history, destination="SEMANTIC", reasoning=MOTIVO_AUDITORIA_VAZIA,
+            resposta=answer, etapas=[], inicio_total=inicio_total, parecer=parecer, escopo=escopo,
+        )
+        return ChatResponse(answer=answer, sources=[], logs=[], query_id=query_id, parecer=parecer.model_dump())
 
     t0 = time.perf_counter()
-    destination, reasoning = rotear_pergunta(question, history, llm)
-    etapas = [_etapa("roteando", t0, {"destination": destination})]
+    destination, reasoning = rotear_pergunta(question, history, llm, escopo)
+    etapas = [_etapa("roteando", t0, {"destination": destination, "historico": preparado.resumo()})]
 
     sources: List[SourceItem] = []
     logs: List[str] = []
@@ -599,97 +768,65 @@ def chat(request: ChatRequest):
     search_query = None
     system_content = ""
     cortada = False
+    bruto: Optional[str] = None
+    parecer: Optional[ParecerVerificado] = None
 
     if destination == "TABULAR":
         t0 = time.perf_counter()
-        pandas_res = run_tabular_query(question, history)
+        pandas_res = run_tabular_query(question, history, escopo)
         etapas.append(_etapa("calculando", t0))
         answer = pandas_res["answer"]
         logs = pandas_res["logs"]
-
-    elif destination == "SEMANTIC":
+    else:
         t0 = time.perf_counter()
         search_query = get_condensed_question(question, history, llm)
         etapas.append(_etapa("reescrevendo", t0))
-        print(f"[Semantic] Query de busca gerada: '{search_query}'")
+        print(f"[{destination.title()}] Query de busca gerada: '{search_query}'")
 
         t0 = time.perf_counter()
         try:
-            docs = retrieve_relevant_documents(search_query, filter_query=question)
+            rec = _recuperar(search_query, question, destination, escopo)
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Falha ao recuperar documentos: {e}")
-        etapas.append(_etapa("buscando", t0, {"encontrados": len(docs)}))
+        etapas.append(_etapa("buscando", t0, _detalhes_busca(rec)))
 
-        if not docs:
-            answer = RESPOSTA_SEM_DOCUMENTOS
+        if destination == "SEMANTIC" and rec.abstencao:
+            # REC-2: nenhum documento pertinente. O sistema se abstém sem chamar o modelo.
+            answer, parecer = parecer_de_abstencao(question)
         else:
-            sources = _fontes_dos_documentos(docs)
-            context_str, sources = montar_contexto(docs, sources)
+            pandas_answer = None
+            if destination == "HYBRID":
+                t0 = time.perf_counter()
+                pandas_res = run_tabular_query(question, history, escopo)
+                pandas_answer = pandas_res["answer"]
+                logs = pandas_res["logs"]
+                etapas.append(_etapa("calculando", t0))
 
-            # PRM-1: prompt fiduciário do auditor (persona NBC TA 200/240, CoT
-            # probatório, saída em 4 seções) — antes desta correção, este bloco
-            # usava um texto genérico de 5 linhas sem nenhuma dessas garantias.
-            system_content = get_semantic_system_prompt(context_str, pergunta=question)
-            messages = _mensagens(system_content, question, history)
+            # PRM-1: prompt fiduciário do auditor; PRM-3: saída em JSON conferida.
+            prompt = montar_prompt_sintese(destination, question, history, rec.docs, pandas_answer)
+            docs, sources, system_content = prompt.docs, prompt.sources, prompt.system_content
 
             t0 = time.perf_counter()
             # Diferencial #3: a síntese parte do zero, como na reexecução (ver
             # `isolar_sintese`), senão o mesmo prompt pode render outro parecer.
             isolar_sintese()
             try:
-                response = llm.invoke(messages)
-                cortada = _foi_cortada(response)
-                answer = response.content if hasattr(response, "content") else str(response)
-                answer = answer.strip() + (_aviso_corte() if cortada else "")
+                res = sintetizar(llm, _mensagens(system_content, question, history),
+                                 prompt.contexto, prompt.refs, _aviso_corte(), pergunta=question)
             except Exception as e:
                 raise HTTPException(status_code=500, detail=f"Falha na sintese da resposta: {e}")
-            etapas.append(_etapa("gerando", t0))
-
-    elif destination == "HYBRID":
-        t0 = time.perf_counter()
-        search_query = get_condensed_question(question, history, llm)
-        etapas.append(_etapa("reescrevendo", t0))
-
-        t0 = time.perf_counter()
-        try:
-            docs = retrieve_relevant_documents(search_query, filter_query=question)
-        except Exception as e:
-            print(f"[Hybrid] Falha ao recuperar documentos, prosseguindo com busca vazia: {e}")
-            docs = []
-        etapas.append(_etapa("buscando", t0, {"encontrados": len(docs)}))
-
-        sources = _fontes_dos_documentos(docs)
-        context_str, sources = montar_contexto(docs, sources)
-
-        t0 = time.perf_counter()
-        pandas_res = run_tabular_query(question, history)
-        pandas_answer = pandas_res["answer"]
-        logs = pandas_res["logs"]
-        etapas.append(_etapa("calculando", t0))
-
-        # PRM-1: mesmo prompt fiduciário do fluxo SEMANTIC, adaptado para
-        # cruzar o contexto documental (regra) com o resultado do Pandas (dado).
-        system_content = get_hybrid_system_prompt(context_str, pandas_answer, pergunta=question)
-        messages = _mensagens(system_content, question, history)
-
-        t0 = time.perf_counter()
-        isolar_sintese()  # ver o fluxo SEMANTIC acima
-        try:
-            response = llm.invoke(messages)
-            cortada = _foi_cortada(response)
-            answer = response.content if hasattr(response, "content") else str(response)
-            answer = answer.strip() + (_aviso_corte() if cortada else "")
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Falha na sintese hibrida da resposta: {e}")
-        etapas.append(_etapa("gerando", t0))
+            answer, parecer, bruto, cortada = res.markdown, res.parecer, res.bruto, res.cortada
+            etapas.append(_etapa("gerando", t0, {"janela": prompt.janela, "modelo": res.metadados}))
 
     query_id = _registrar_dossie(
         question=question, history=history, destination=destination, reasoning=reasoning,
         resposta=answer, etapas=etapas, inicio_total=inicio_total,
         search_query=search_query, docs=docs, sources=sources,
-        system_content=system_content, cortada=cortada,
+        system_content=system_content, cortada=cortada, resposta_bruta=bruto, parecer=parecer,
+        escopo=escopo,
     )
-    return ChatResponse(answer=answer, sources=sources, logs=logs, query_id=query_id)
+    return ChatResponse(answer=answer, sources=sources, logs=logs, query_id=query_id,
+                        parecer=parecer.model_dump() if parecer else None)
 
 
 def _sse(tipo: str, **payload) -> str:
@@ -708,48 +845,67 @@ def chat_stream(request: ChatRequest):
     (roteamento, reescrita da pergunta, busca no acervo, calculo tabular) vira
     um evento `status`, e o texto do parecer vira uma sequencia de `token`.
 
-    O fluxo e o mesmo da rota sincrona por construcao: as duas chamam
-    `rotear_pergunta`, `get_condensed_question`, `retrieve_relevant_documents`,
-    `montar_contexto` e os mesmos prompts. A unica diferenca e `llm.stream` em
-    vez de `llm.invoke`. A rota TABULAR nao streama: o agente Pandas roda um
-    loop ReAct e so tem resposta no fim -- nesse caso sai um `token` unico, em
-    vez de fingir digitacao progressiva de um texto que ja estava pronto.
+    Desde a Etapa 3 (PRM-3) o modelo gera JSON: os `token` sao o RASCUNHO do
+    parecer em markdown, montado do JSON parcial e que so cresce por acrescimo
+    (`ai_engine.parecer.Rascunho`). O parecer final -- conferido contra os
+    documentos, com paginas corrigidas e a Relacao de Evidencias -- vem no
+    `done`, em `answer` (markdown) e `parecer` (estruturado), e substitui o
+    rascunho na tela.
+
+    O fluxo e o mesmo da rota sincrona por construcao: as duas usam
+    `preparar_historico`, `rotear_pergunta`, `get_condensed_question`,
+    `recuperar_documentos`, `montar_prompt_sintese` e `finalizar_sintese`. A
+    rota TABULAR nao streama: o agente Pandas roda um loop ReAct e so tem
+    resposta no fim -- nesse caso sai um `token` unico, em vez de fingir
+    digitacao progressiva de um texto que ja estava pronto.
     """
     question = request.question
-    history = request.history or []
+    preparado = preparar_historico(request.history, question)
+    history = preparado.mensagens
+    # REC-9: a consulta só usa os documentos da auditoria.
+    escopo = escopo_da_requisicao(request)
 
     def eventos():
         inicio_total = time.perf_counter()
         etapas: List[EtapaExecucao] = []
         try:
+            if escopo is not None and not escopo:
+                # REC-9: auditoria sem documentos — nada a rotear nem a buscar.
+                answer, parecer = parecer_de_auditoria_vazia(question)
+                yield _sse("token", text=answer)
+                query_id = _registrar_dossie(
+                    question=question, history=history, destination="SEMANTIC",
+                    reasoning=MOTIVO_AUDITORIA_VAZIA, resposta=answer, etapas=etapas,
+                    inicio_total=inicio_total, parecer=parecer, escopo=escopo,
+                )
+                yield _sse("done", sources=[], logs=[], query_id=query_id,
+                           answer=answer, parecer=parecer.model_dump())
+                return
+
             llm = get_llm(temperature=TEMPERATURA_CONSULTA)
 
             yield _sse("status", stage="roteando")
             t0 = time.perf_counter()
-            destination, reasoning = rotear_pergunta(question, history, llm)
-            etapas.append(_etapa("roteando", t0, {"destination": destination}))
+            destination, reasoning = rotear_pergunta(question, history, llm, escopo)
+            etapas.append(_etapa("roteando", t0, {"destination": destination, "historico": preparado.resumo()}))
             yield _sse("status", stage="roteado", destination=destination)
 
             logs: List[str] = []
-            sources: List[SourceItem] = []
-            docs = []
-            search_query = None
-            system_content = ""
-            cortada = False
 
             if destination == "TABULAR":
                 yield _sse("status", stage="calculando")
                 t0 = time.perf_counter()
-                pandas_res = run_tabular_query(question, history)
+                pandas_res = run_tabular_query(question, history, escopo)
                 etapas.append(_etapa("calculando", t0))
                 yield _sse("token", text=pandas_res["answer"])
 
                 query_id = _registrar_dossie(
                     question=question, history=history, destination=destination,
                     reasoning=reasoning, resposta=pandas_res["answer"],
-                    etapas=etapas, inicio_total=inicio_total,
+                    etapas=etapas, inicio_total=inicio_total, escopo=escopo,
                 )
-                yield _sse("done", sources=[], logs=pandas_res["logs"], query_id=query_id)
+                yield _sse("done", sources=[], logs=pandas_res["logs"], query_id=query_id,
+                           answer=pandas_res["answer"], parecer=None)
                 return
 
             yield _sse("status", stage="reescrevendo")
@@ -760,63 +916,69 @@ def chat_stream(request: ChatRequest):
 
             yield _sse("status", stage="buscando")
             t0 = time.perf_counter()
-            try:
-                docs = retrieve_relevant_documents(search_query, filter_query=question)
-            except Exception as e:
-                if destination == "SEMANTIC":
-                    raise
-                print(f"[Stream] Falha ao recuperar documentos, prosseguindo com busca vazia: {e}")
-                docs = []
-            etapas.append(_etapa("buscando", t0, {"encontrados": len(docs)}))
+            rec = _recuperar(search_query, question, destination, escopo)
+            etapas.append(_etapa("buscando", t0, _detalhes_busca(rec)))
 
-            if not docs and destination == "SEMANTIC":
-                yield _sse("token", text=RESPOSTA_SEM_DOCUMENTOS)
+            if destination == "SEMANTIC" and rec.abstencao:
+                # REC-2: nenhum documento pertinente; abstenção sem chamar o modelo.
+                answer, parecer = parecer_de_abstencao(question)
+                yield _sse("token", text=answer)
                 query_id = _registrar_dossie(
                     question=question, history=history, destination=destination,
-                    reasoning=reasoning, resposta=RESPOSTA_SEM_DOCUMENTOS,
-                    etapas=etapas, inicio_total=inicio_total, search_query=search_query,
+                    reasoning=reasoning, resposta=answer, etapas=etapas,
+                    inicio_total=inicio_total, search_query=search_query, parecer=parecer,
+                    escopo=escopo,
                 )
-                yield _sse("done", sources=[], logs=[], query_id=query_id)
+                yield _sse("done", sources=[], logs=[], query_id=query_id,
+                           answer=answer, parecer=parecer.model_dump())
                 return
 
-            sources = _fontes_dos_documentos(docs)
-            context_str, sources = montar_contexto(docs, sources)
-
+            pandas_answer = None
             if destination == "HYBRID":
                 yield _sse("status", stage="calculando")
                 t0 = time.perf_counter()
-                pandas_res = run_tabular_query(question, history)
+                pandas_res = run_tabular_query(question, history, escopo)
                 etapas.append(_etapa("calculando", t0))
                 logs = pandas_res["logs"]
-                system_content = get_hybrid_system_prompt(context_str, pandas_res["answer"], pergunta=question)
-            else:
-                system_content = get_semantic_system_prompt(context_str, pergunta=question)
+                pandas_answer = pandas_res["answer"]
 
-            yield _sse("status", stage="gerando", fontes=len(sources))
+            prompt = montar_prompt_sintese(destination, question, history, rec.docs, pandas_answer)
+
+            yield _sse("status", stage="gerando", fontes=len(prompt.sources))
             t0 = time.perf_counter()
             # Diferencial #3: a síntese parte do zero, como na reexecução (ver
             # `isolar_sintese`), senão o mesmo prompt pode render outro parecer.
             isolar_sintese()
-            partes: List[str] = []
-            for pedaco in llm.stream(_mensagens(system_content, question, history)):
-                texto = pedaco.content if hasattr(pedaco, "content") else str(pedaco)
-                if texto:
-                    partes.append(texto)
-                    yield _sse("token", text=texto)
+            rascunho = Rascunho()
+            cortada = False
+            metadados: dict = {}
+            mensagens = _mensagens(prompt.system_content, question, history)
+            for pedaco in llm.stream(mensagens, format=SCHEMA_PARECER):
+                conteudo = getattr(pedaco, "content", "")
+                texto = conteudo if isinstance(conteudo, str) else ""
+                novo = rascunho.alimentar(texto) if texto else ""
+                if novo:
+                    yield _sse("token", text=novo)
                 cortada = cortada or _foi_cortada(pedaco)
-            if cortada:
-                aviso = _aviso_corte()
-                partes.append(aviso)
-                yield _sse("token", text=aviso)
-            etapas.append(_etapa("gerando", t0))
+                meta = getattr(pedaco, "response_metadata", None) or {}
+                metadados.update({k: meta[k] for k in ("prompt_eval_count", "eval_count", "done_reason") if k in meta})
+            res: ResultadoSintese = finalizar_sintese(
+                rascunho.bruto, cortada, prompt.contexto, prompt.refs, _aviso_corte(), metadados,
+                pergunta=question,
+            )
+            etapas.append(_etapa("gerando", t0, {"janela": prompt.janela, "modelo": metadados}))
 
             query_id = _registrar_dossie(
                 question=question, history=history, destination=destination,
-                reasoning=reasoning, resposta="".join(partes).strip(),
+                reasoning=reasoning, resposta=res.markdown,
                 etapas=etapas, inicio_total=inicio_total, search_query=search_query,
-                docs=docs, sources=sources, system_content=system_content, cortada=cortada,
+                docs=prompt.docs, sources=prompt.sources, system_content=prompt.system_content,
+                cortada=res.cortada, resposta_bruta=res.bruto, parecer=res.parecer, escopo=escopo,
             )
-            yield _sse("done", sources=[s.model_dump() for s in sources], logs=logs, query_id=query_id)
+            yield _sse(
+                "done", sources=[s.model_dump() for s in prompt.sources], logs=logs, query_id=query_id,
+                answer=res.markdown, parecer=res.parecer.model_dump() if res.parecer else None,
+            )
         except Exception as e:
             # Erro DEPOIS do cabecalho HTTP 200 nao pode virar status code: vira
             # evento de erro, e a tela mostra em vez de ficar esperando para sempre.

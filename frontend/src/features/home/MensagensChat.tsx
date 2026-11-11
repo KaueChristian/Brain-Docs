@@ -1,5 +1,5 @@
-import { useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, Check, Copy } from "lucide-react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
+import { AlertTriangle, ArrowUpRight, Check, Copy } from "lucide-react";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -7,16 +7,22 @@ import { Card, CardContent, CardFooter } from "@/components/ui/card";
 import { Collapsible } from "@/components/ui/collapsible";
 import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useVisualizador } from "@/context/visualizadorContext";
 import { useTextoSuave } from "@/hooks/useTextoSuave";
 import type { AuditMessage, FonteConsultada } from "@/types/audit";
-import { AnswerMarkdown, CARET_SENTINEL } from "./AnswerMarkdown";
+import { AnswerMarkdown, CARET_SENTINEL, type Citacoes } from "./AnswerMarkdown";
 import { TrilhaGatilho, TrilhaPainel, TrilhaViva } from "./TrilhaAuditoria";
 import { RegistroParecer } from "@/features/registro/RegistroParecer";
+import { eDoParecer, ehPdf, marcacoesDoParecer, marcacoesPorLinha } from "@/features/visualizador/marcacoes";
 import type { EtapaViva } from "./trilha";
 
-/** Largura máxima das respostas e dos balões, em relação à coluna da conversa. */
-const LARGURA_RESPOSTA = "max-w-[82%]";
-const LARGURA_BALAO = "max-w-[62%]";
+/**
+ * Largura máxima das respostas e dos balões, em relação à coluna da conversa.
+ * Com o leitor de documentos aberto a coluna estreita (`@container/terminal` no
+ * `QueryTerminal`), e a resposta passa a ocupá-la inteira.
+ */
+const LARGURA_RESPOSTA = "max-w-[82%] @max-[560px]/terminal:max-w-full";
+const LARGURA_BALAO = "max-w-[62%] @max-[560px]/terminal:max-w-[86%]";
 
 /** Quem fala vem sempre escrito, em rótulo mono, acima do que foi dito. */
 const Autor = ({ className, children }: { className?: string; children: ReactNode }) => (
@@ -90,10 +96,13 @@ const Resposta = ({
 
 export const MensagemParecer = ({
   mensagem,
+  chave,
   ultima,
   semEntrada = false,
 }: {
   mensagem: AuditMessage;
+  /** Identifica este parecer entre os da conversa (`chaveDoParecer`): é o prefixo das marcações dele. */
+  chave: string;
   ultima: boolean;
   /** Veio de uma resposta que já estava na tela: assume o lugar sem animar. */
   semEntrada?: boolean;
@@ -102,6 +111,33 @@ export const MensagemParecer = ({
   const temTrilha = !!mensagem.trilha && mensagem.trilha.length > 0;
   const temRemovidos = !!mensagem.docsRemovidos && mensagem.docsRemovidos.length > 0;
   const painelRef = useRef<HTMLDivElement>(null);
+
+  // Etapa 4: os trechos citados deste parecer, e em que linha do texto cada um
+  // está — é o que faz do selo "trecho conferido" o atalho para o documento.
+  const { estado: visualizador, abrirMarcacao, abrirDocumento } = useVisualizador();
+  const marcacoes = useMemo(
+    () => marcacoesDoParecer(mensagem.parecer, chave, mensagem.docsRemovidos),
+    [mensagem.parecer, chave, mensagem.docsRemovidos],
+  );
+  const porLinha = useMemo(
+    () => marcacoesPorLinha(mensagem.content, mensagem.parecer, marcacoes),
+    [mensagem.content, mensagem.parecer, marcacoes],
+  );
+  const emFoco = eDoParecer(visualizador?.ativa, chave) ? visualizador?.ativa : undefined;
+  const rolarNoPedido = emFoco && visualizador?.rolarConversa ? visualizador.pedido : undefined;
+  const citacoes = useMemo<Citacoes | undefined>(
+    () =>
+      porLinha.size === 0
+        ? undefined
+        : {
+            porLinha,
+            ativa: emFoco,
+            rolarNoPedido,
+            // O clique pode abrir o leitor e estreitar a coluna: a conversa traz o item de volta à vista.
+            abrir: (m) => abrirMarcacao(marcacoes, m.id, { rolarConversa: true }),
+          },
+    [porLinha, emFoco, rolarNoPedido, marcacoes, abrirMarcacao],
+  );
 
   // A lista abre para baixo, possivelmente além da vista: ao fim da transição
   // (300ms), leva-a para dentro.
@@ -117,7 +153,7 @@ export const MensagemParecer = ({
     <Resposta animar={!semEntrada} acoes={<AcoesParecer texto={mensagem.content} fixas={ultima} />}>
       <CartaoParecer animar={!semEntrada}>
         <CardContent className="block px-[22px] pt-[18px] pb-3.5">
-          <AnswerMarkdown content={mensagem.content} />
+          <AnswerMarkdown content={mensagem.content} citacoes={citacoes} />
         </CardContent>
         {temRemovidos && (
           <p
@@ -135,7 +171,15 @@ export const MensagemParecer = ({
           {(temFontes || temTrilha) && (
             <Collapsible onOpenChange={aoAbrirTrilha}>
               <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
-                {temFontes && <FontesConsultadas fontes={mensagem.fontes!} removidos={mensagem.docsRemovidos} />}
+                {temFontes && (
+                  <FontesConsultadas
+                    fontes={mensagem.fontes!}
+                    removidos={mensagem.docsRemovidos}
+                    aberto={visualizador?.arquivo}
+                    // As marcações do parecer vão junto: o documento abre com os trechos citados à vista.
+                    onAbrir={(arquivo, pagina) => abrirDocumento(arquivo, { pagina, marcacoes })}
+                  />
+                )}
                 {temTrilha && <TrilhaGatilho trilha={mensagem.trilha!} compacto={temFontes} />}
               </div>
               {temTrilha && <TrilhaPainel ref={painelRef} trilha={mensagem.trilha!} />}
@@ -152,7 +196,10 @@ export const MensagemParecer = ({
 export const MensagemErro = ({ content }: { content: string }) => (
   <div
     role="alert"
-    className="flex max-w-[82%] gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-5 py-4 animate-surgir"
+    className={cn(
+      LARGURA_RESPOSTA,
+      "flex gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-5 py-4 animate-surgir",
+    )}
   >
     <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" />
     <div className="min-w-0 text-[15px] leading-snug">
@@ -227,11 +274,25 @@ export const RespostaEmConstrucao = ({
 
 /**
  * Os trechos que entraram no contexto do modelo, agrupados por arquivo. O
- * rótulo diz "consultados", não "citados": são o que o modelo leu, e a citação
- * de fato está na Relação de Evidências do próprio parecer. Por isso o selo
- * ainda não abre o PDF — a navegação por página é a Etapa 4.
+ * rótulo diz "consultados", não "citados": são o que o modelo leu, e a página é
+ * a do começo de cada trecho lido. A citação de fato — com o trecho destacado —
+ * abre pelo selo de conferência de cada item da Base Normativa.
+ *
+ * Desde a Etapa 4 o selo de um PDF é também atalho: abre o documento no leitor,
+ * na primeira página consultada, com os trechos citados do parecer à vista.
  */
-const FontesConsultadas = ({ fontes, removidos = [] }: { fontes: FonteConsultada[]; removidos?: string[] }) => {
+const FontesConsultadas = ({
+  fontes,
+  removidos = [],
+  aberto,
+  onAbrir,
+}: {
+  fontes: FonteConsultada[];
+  removidos?: string[];
+  /** O documento que está no leitor. */
+  aberto?: string;
+  onAbrir: (arquivo: string, pagina?: number) => void;
+}) => {
   const porArquivo = new Map<string, Set<string>>();
   for (const f of fontes) {
     const paginas = porArquivo.get(f.arquivo) ?? new Set<string>();
@@ -241,7 +302,11 @@ const FontesConsultadas = ({ fontes, removidos = [] }: { fontes: FonteConsultada
     porArquivo.set(f.arquivo, paginas);
   }
 
-  const grupos = [...porArquivo.entries()];
+  const grupos = [...porArquivo.entries()].map(([arquivo, paginas]) => ({
+    arquivo,
+    paginas: [...paginas].sort((a, b) => parseInt(a) - parseInt(b)),
+    removido: removidos.includes(arquivo),
+  }));
 
   return (
     <div className="flex min-w-0 max-w-full items-start gap-3">
@@ -260,31 +325,50 @@ const FontesConsultadas = ({ fontes, removidos = [] }: { fontes: FonteConsultada
         <TooltipContent className="max-w-72">
           {fontes.length} {fontes.length === 1 ? "trecho" : "trechos"} de {grupos.length}{" "}
           {grupos.length === 1 ? "documento" : "documentos"} entraram no contexto do modelo. A citação de
-          fato está na Relação de Evidências do parecer.
+          fato, com o trecho destacado no documento, abre pelo selo de cada item da Base Normativa.
         </TooltipContent>
       </Tooltip>
 
       <ul className="flex min-w-0 flex-1 flex-wrap gap-2">
-        {grupos.map(([arquivo, paginas]) => (
-          <li key={arquivo} className="min-w-0 max-w-full">
-            <Badge
-              variant="outline"
-              title={removidos.includes(arquivo) ? "Documento removido do acervo" : undefined}
-              className={cn(
-                "h-6 max-w-full rounded-sm border-primary/35 bg-primary/[0.05] px-2.5 font-mono text-[11.5px] font-normal text-primary",
-                removidos.includes(arquivo) &&
-                  "border-dashed border-muted-foreground/40 bg-transparent text-muted-foreground line-through",
-              )}
-            >
-              <span className="truncate">{arquivo}</span>
-              {paginas.size > 0 && (
-                <span className="shrink-0">
-                  · p. {[...paginas].sort((a, b) => parseInt(a) - parseInt(b)).join(", ")}
-                </span>
-              )}
-            </Badge>
-          </li>
-        ))}
+        {grupos.map(({ arquivo, paginas, removido }) => {
+          const abrivel = ehPdf(arquivo) && !removido;
+          const primeiraPagina = paginas.length > 0 ? parseInt(paginas[0]) : undefined;
+
+          return (
+            <li key={arquivo} className="min-w-0 max-w-full">
+              <Badge
+                variant="outline"
+                render={
+                  abrivel ? (
+                    <button
+                      type="button"
+                      aria-pressed={aberto === arquivo}
+                      onClick={() => onAbrir(arquivo, Number.isNaN(primeiraPagina) ? undefined : primeiraPagina)}
+                    />
+                  ) : undefined
+                }
+                title={
+                  removido
+                    ? "Documento removido do acervo"
+                    : abrivel
+                      ? `Abrir no leitor${primeiraPagina ? `, na página ${primeiraPagina}` : ""}`
+                      : undefined
+                }
+                className={cn(
+                  "h-6 max-w-full rounded-sm border-primary/35 bg-primary/[0.05] px-2.5 font-mono text-[11.5px] font-normal text-primary",
+                  abrivel &&
+                    "cursor-pointer outline-none transition-colors duration-150 hover:border-primary/60 hover:bg-primary/[0.12]",
+                  abrivel && aberto === arquivo && "border-primary/70 bg-primary/[0.12]",
+                  removido && "border-dashed border-muted-foreground/40 bg-transparent text-muted-foreground line-through",
+                )}
+              >
+                <span className="truncate">{arquivo}</span>
+                {paginas.length > 0 && <span className="shrink-0">· p. {paginas.join(", ")}</span>}
+                {abrivel && <ArrowUpRight aria-hidden className="-mr-0.5 shrink-0" />}
+              </Badge>
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

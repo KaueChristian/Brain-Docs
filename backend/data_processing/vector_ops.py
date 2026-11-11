@@ -1,10 +1,12 @@
 import os
 import json
+import math
 import re
 import unicodedata
-from typing import Optional, List
+from dataclasses import dataclass, field
+from typing import Collection, Optional, List
 
-from langchain_classic.retrievers import ParentDocumentRetriever, EnsembleRetriever
+from langchain_classic.retrievers import ParentDocumentRetriever
 from langchain_community.retrievers import BM25Retriever
 from langchain_core.stores import BaseStore
 from langchain_core.documents import Document
@@ -227,6 +229,9 @@ def get_bm25_retriever(k: int = 5) -> Optional[BM25Retriever]:
     """
     Retorna ou inicializa o BM25Retriever com os Documentos Pais armazenados em disco.
     Utiliza cache em memória para respostas de baixa latência.
+
+    Cada documento leva o ID do pai no docstore (`Document.id`): é por ele que a
+    recuperação junta a pontuação lexical com a densa do mesmo pai (REC-2).
     """
     global _bm25_retriever
     if _bm25_retriever is not None:
@@ -237,32 +242,16 @@ def get_bm25_retriever(k: int = 5) -> Optional[BM25Retriever]:
     if not keys:
         return None
 
-    docs = [d for d in _store.mget(keys) if d and hasattr(d, "page_content") and d.page_content]
+    docs = []
+    for key, d in zip(keys, _store.mget(keys)):
+        if d and getattr(d, "page_content", None):
+            d.id = key
+            docs.append(d)
     if not docs:
         return None
 
     _bm25_retriever = BM25Retriever.from_documents(docs, k=k, preprocess_func=bm25_preprocess)
     return _bm25_retriever
-
-
-def get_hybrid_retriever(k_dense: int = 10, k_bm25: int = 5, weights: Optional[List[float]] = None) -> EnsembleRetriever:
-    """
-    Cria um EnsembleRetriever combinando:
-    - ParentDocumentRetriever (busca vetorial densa com ChromaDB)
-    - BM25Retriever (busca lexical esparsa por palavras exatas/siglas/códigos)
-    """
-    dense_retriever = get_parent_document_retriever()
-    dense_retriever.search_kwargs["k"] = k_dense
-
-    bm25_retriever = get_bm25_retriever(k=k_bm25)
-    if bm25_retriever is None:
-        return dense_retriever
-
-    ensemble_weights = weights if weights is not None else [0.5, 0.5]
-    return EnsembleRetriever(
-        retrievers=[dense_retriever, bm25_retriever],
-        weights=ensemble_weights
-    )
 
 
 PAGE_REGEX = re.compile(
@@ -288,34 +277,89 @@ def _normalize_str(text: str) -> str:
     return unicodedata.normalize('NFKD', text).encode('ASCII', 'ignore').decode('ASCII').lower()
 
 
-def detect_filename_mention(query: str) -> Optional[str]:
-    """Identifica se o usuário mencionou o nome ou fragmento de um arquivo indexado."""
-    norm_query = _normalize_str(query)
-    keys = list(_store.yield_keys())
-    all_filenames = set()
+_RE_PALAVRA = re.compile(r"[a-z0-9]+")
+
+# REC-4: palavras que aparecem no nome de um arquivo mas, numa pergunta, quase
+# sempre são uso comum da língua, não referência ao arquivo. "resuma o
+# documento" travava o filtro em `documento.pdf`; "nos termos do contrato"
+# casaria com "TERMO DE COMPROMISSO...". Um arquivo só é tido como citado
+# pelo nome completo ou pelas palavras que o DISTINGUEM dos demais.
+_PALAVRAS_GENERICAS_DE_ARQUIVO = {
+    "documento", "documentos", "arquivo", "arquivos", "anexo", "anexos", "texto", "pdf", "txt",
+    "termo", "termos", "contrato", "contratos", "edital", "editais", "resolucao", "lei", "decreto",
+    "portaria", "relatorio", "ata", "parecer", "norma", "normas", "pregao", "eletronico", "versao",
+    "final", "copia", "novo", "nova", "de", "da", "do", "das", "dos", "e", "a", "o", "em", "no", "na",
+}
+
+
+_RE_MILHAR = re.compile(r"\b\d{1,3}(?:\.\d{3})+\b")
+
+
+def _palavras_normalizadas(texto: str) -> List[str]:
+    """Palavras sem acento; número com ponto de milhar sai também inteiro ("1.203" -> "1", "203", "1203")."""
+    norm = _normalize_str(texto)
+    return _RE_PALAVRA.findall(norm) + [m.replace(".", "") for m in _RE_MILHAR.findall(norm)]
+
+
+def _mencao_de_arquivo(fname: str, palavras_pergunta: List[str], frase_pergunta: str) -> int:
+    """
+    Força da menção a `fname` na pergunta (0 = não mencionado). Maior = mais
+    específica, para desempatar quando dois arquivos casam.
+
+    - nome completo, com extensão ("documento.pdf"), ou o nome sem extensão
+      como expressão inteira, desde que não seja uma única palavra genérica;
+    - ou TODAS as palavras distintivas do nome (as que não são genéricas: números,
+      códigos, nomes próprios) presentes na pergunta — "contrato 045/2024" cita
+      `CONTRATO_045_2024.pdf` pelas palavras 045 e 2024.
+    """
+    nome = _normalize_str(fname)
+    palavras_nome = _palavras_normalizadas(os.path.splitext(fname)[0])
+    if not palavras_nome:
+        return 0
+    if nome and nome in _normalize_str(frase_pergunta):
+        return 1000 + len(nome)
+
+    frase_nome = " ".join(palavras_nome)
+    generico = len(palavras_nome) == 1 and palavras_nome[0] in _PALAVRAS_GENERICAS_DE_ARQUIVO
+    if not generico and f" {frase_nome} " in f" {' '.join(palavras_pergunta)} ":
+        return 500 + len(frase_nome)
+
+    distintivas = {p for p in palavras_nome if p not in _PALAVRAS_GENERICAS_DE_ARQUIVO and len(p) >= 2}
+    if distintivas and distintivas <= set(palavras_pergunta):
+        return sum(len(p) for p in distintivas)
+    return 0
+
+
+def detect_filename_mention(query: str, escopo: Optional[Collection[str]] = None) -> Optional[str]:
+    """
+    Arquivo indexado que a pergunta cita pelo nome, ou None.
+
+    REC-4: a versão anterior aceitava qualquer palavra de 5+ letras do nome do
+    arquivo que aparecesse na pergunta. Reproduzido: "resuma o documento" e "o
+    que diz a página 3 do documento?" travavam o filtro de página em
+    `documento.pdf`, e a página pedida dos outros arquivos sumia do contexto.
+
+    `escopo` (REC-9): só os arquivos da auditoria contam; None = o índice inteiro.
+    """
+    palavras = _palavras_normalizadas(query)
+    if not palavras:
+        return None
 
     ocultos = nomes_em_indexacao()
-    for k in keys:
+    nomes = set()
+    for k in list(_store.yield_keys()):
         d = _store.mget([k])[0]
-        if d and d.metadata and "nome_arquivo" in d.metadata:
-            if d.metadata["nome_arquivo"] not in ocultos:
-                all_filenames.add(d.metadata["nome_arquivo"])
+        if d and d.metadata and d.metadata.get("nome_arquivo") and d.metadata["nome_arquivo"] not in ocultos:
+            nomes.add(d.metadata["nome_arquivo"])
+    if escopo is not None:
+        nomes &= set(escopo)
 
-    for fname in all_filenames:
-        norm_fname = _normalize_str(fname)
-        base_no_ext = os.path.splitext(fname)[0]
-        norm_base = _normalize_str(base_no_ext)
-
-        # Correspondência exata do nome ou do nome sem extensão
-        if norm_fname in norm_query or norm_base in norm_query:
-            return fname
-
-        # Correspondência de termos-chave do nome (ex: "governanca", "termo")
-        for word in norm_base.split():
-            if len(word) >= 5 and word in norm_query:
-                return fname
-
-    return None
+    melhor, forca = None, 0
+    for fname in sorted(nomes):
+        f = _mencao_de_arquivo(fname, palavras, query)
+        if f > forca:
+            melhor, forca = fname, f
+    return melhor
 
 
 def _paginas_do_documento(meta: dict) -> set:
@@ -368,80 +412,336 @@ def get_documents_by_page(page: int, filename: Optional[str] = None) -> List[Doc
             continue
 
         if page in _paginas_do_documento(meta):
+            d.id = k
             results.append(d)
 
     return results
 
 
-def retrieve_relevant_documents(query: str, k: int = 10, filter_query: Optional[str] = None) -> List[Document]:
+# =====================================================================
+# REC-2: RELEVÂNCIA MEDIDA E ABSTENÇÃO REAL
+# =====================================================================
+
+# Palavras sem conteúdo para medir quanto da pergunta um trecho cobre. Já
+# normalizadas (sem acento, minúsculas), como saem do `bm25_preprocess`.
+_STOPWORDS_PERGUNTA = {
+    "a", "o", "as", "os", "um", "uma", "uns", "umas", "de", "da", "do", "das", "dos", "e", "em", "no",
+    "na", "nos", "nas", "ao", "aos", "para", "pra", "por", "pelo", "pela", "pelos", "pelas", "com", "sem",
+    "que", "qual", "quais", "quem", "como", "onde", "quando", "quanto", "quanta", "quantos", "quantas",
+    "se", "sobre", "entre", "ate", "mais", "menos", "ser", "sao", "esta", "estao", "este", "esta", "isso",
+    "isto", "essa", "esse", "ou", "nao", "sim", "ja", "ha", "tem", "ter", "foi", "sera", "seu", "sua",
+    "seus", "suas", "lhe", "me", "voce", "diz", "dizem", "fala", "falam", "trata", "consta", "ainda",
+    "qualquer", "algum", "alguma", "todo", "toda", "todos", "todas", "muito", "pouco", "ele", "ela",
+    # Verbos de pedido e palavras de conversa. Não estão no acervo, então pesariam
+    # como os termos mais raros e derrubariam a cobertura de pergunta legítima:
+    # medido (10/11), "explica pra mim o que tem no Edital pregão, quantas
+    # paginas tem?" e "resuma o contrato" ficavam abaixo do limiar e o sistema
+    # se abstinha. "Página" fica de fora porque é assunto do filtro de página.
+    "explica", "explique", "explicar", "explicacao", "resuma", "resumir", "resume", "resumo",
+    "mostre", "mostra", "mostrar", "diga", "dizer", "fale", "falar", "descreva", "descrever",
+    "liste", "listar", "cite", "citar", "informe", "informar", "quero", "queria", "gostaria",
+    "saber", "poderia", "pode", "podem", "favor", "mim", "pro", "consegue", "preciso", "ajude",
+    "ajuda", "existe", "existem", "coisa", "coisas", "aqui", "pagina", "paginas", "pag", "faco",
+}
+
+
+@dataclass
+class CandidatoAvaliado:
+    """Um documento-pai que a busca considerou, com a medida de cada critério."""
+    doc: Document
+    chave: str
+    sim_densa: Optional[float] = None       # cosseno do melhor filho com a pergunta
+    bm25: float = 0.0                        # pontuação BM25 do pai
+    cobertura_lexica: float = 0.0            # fração do peso (IDF) da pergunta presente no pai
+    por_pagina: bool = False                 # veio do filtro determinístico de página
+    rrf: float = 0.0
+    relevancia: float = 0.0                  # sim_densa + peso * cobertura_lexica
+    pertinente: bool = False
+    motivo: str = ""
+
+    def resumo(self) -> dict:
+        meta = self.doc.metadata or {}
+        ini, fim = meta.get("pagina_inicial"), meta.get("pagina_final")
+        paginas = f"{ini}-{fim}" if ini is not None and fim is not None and fim != ini else meta.get("pagina", ini)
+        return {
+            "arquivo": meta.get("nome_arquivo", "?"),
+            "paginas": paginas,
+            "relevancia": round(self.relevancia, 4),
+            "sim_densa": None if self.sim_densa is None else round(self.sim_densa, 4),
+            "bm25": round(self.bm25, 3),
+            "cobertura_lexica": round(self.cobertura_lexica, 3),
+            "por_pagina": self.por_pagina,
+            "pertinente": self.pertinente,
+            "motivo": self.motivo,
+        }
+
+
+@dataclass
+class Recuperacao:
     """
-    Recupera documentos com máxima precisão combinando:
-    1. Filtro determinístico por página (se a pergunta citar página específica e/ou arquivo).
-    2. Busca Híbrida (BM25 para termos exatos/códigos/siglas + Vetorial/ChromaDB para significado semântico).
-    3. Deduplicação inteligente preservando os documentos da página solicitada no topo do contexto.
+    Resultado da busca: os documentos pertinentes, na ordem de relevância, e
+    a avaliação de TODOS os candidatos (inclusive os descartados), para o dossiê.
+    `docs` vazio = nenhum documento pertinente: o sistema se abstém.
+    """
+    docs: List[Document]
+    candidatos: List[CandidatoAvaliado] = field(default_factory=list)
+    degradacoes: List[str] = field(default_factory=list)
+    pagina_pedida: Optional[int] = None
+    arquivo_pedido: Optional[str] = None
+    # REC-9: os arquivos que a busca podia consultar (os da auditoria); None = o índice inteiro.
+    escopo: Optional[List[str]] = None
+    # A pergunta cita pelo nome um arquivo indexado que NÃO é da auditoria.
+    arquivo_fora_do_escopo: Optional[str] = None
 
-    `query` é usada na busca (semântica + lexical). `filter_query`, quando
-    informada, é a que alimenta os filtros determinísticos de página e arquivo.
+    @property
+    def abstencao(self) -> bool:
+        return not self.docs
 
-    Essa separação existe por um bug comprovado em teste real: a pergunta passa
-    antes por uma reescrita feita pela própria LLM (`get_condensed_question`),
-    que introduz palavras que o usuário nunca escreveu. Na pergunta "o que diz a
-    pagina 45?" (sem citar arquivo algum), a reescrita virou "O que a página 45
-    *do documento* relata..." — e o "documento" introduzido casou com
-    `documento.pdf`, travando o filtro nesse arquivo e fazendo a página 45 do
-    `GOVERNANÇA.pdf` desaparecer silenciosamente do contexto. Filtro determinístico
-    precisa obedecer ao que o usuário escreveu, não ao que a LLM parafraseou.
+    def resumo(self) -> dict:
+        return {
+            "limiares": {
+                "relevancia_min": settings.RELEVANCE_MIN_SCORE,
+                "peso_lexico": settings.RELEVANCE_LEXICAL_WEIGHT,
+            },
+            "escopo": self.escopo,
+            "pagina_pedida": self.pagina_pedida,
+            "arquivo_pedido": self.arquivo_pedido,
+            "arquivo_fora_do_escopo": self.arquivo_fora_do_escopo,
+            "pertinentes": len(self.docs),
+            "candidatos": [c.resumo() for c in self.candidatos],
+            "degradacoes": list(self.degradacoes),
+        }
+
+
+def _termos_da_pergunta(query: str) -> List[str]:
+    vistos, termos = set(), []
+    for t in bm25_preprocess(query):
+        if len(t) < 2 or t in _STOPWORDS_PERGUNTA or t in vistos:
+            continue
+        vistos.add(t)
+        termos.append(t)
+    return termos
+
+
+def _busca_densa(query: str, ocultos: set, escopo: Optional[set] = None):
+    """
+    `({id do pai: (melhor cosseno entre os filhos, Document do pai)}, sim_do_pai)`.
+
+    `sim_do_pai(id)` mede o cosseno de um pai que NÃO apareceu entre os filhos
+    mais próximos (achado só pela BM25), com o mesmo vetor da pergunta: todo
+    candidato precisa das duas medidas para a relevância combinada.
+
+    Com `escopo` (REC-9) o filtro vai na própria busca do Chroma, e não depois
+    dela: os `RELEVANCE_CHILD_POOL` filhos mais próximos são todos da auditoria.
+    Filtrar depois deixaria a vaga para documentos de fora — o `documento.pdf`
+    (42 pais) e o `Brain-Docs - Artefatos.pdf` (20) ocupam a maior parte do índice.
+    """
+    vs = get_vector_store()
+    vetor = vs.embeddings.embed_query(query)
+    filtro = {"nome_arquivo": {"$in": sorted(escopo)}} if escopo is not None else None
+    filhos = vs.similarity_search_by_vector_with_relevance_scores(vetor, k=settings.RELEVANCE_CHILD_POOL, filter=filtro)
+    melhor: dict = {}
+    for filho, distancia in filhos:
+        pid = (filho.metadata or {}).get("doc_id")
+        if not pid:
+            continue
+        # Coleção em cosseno (REC-1): o Chroma devolve a DISTÂNCIA, 1 - cosseno.
+        sim = 1.0 - float(distancia)
+        if pid not in melhor or sim > melhor[pid]:
+            melhor[pid] = sim
+
+    def sim_do_pai(pid: str) -> Optional[float]:
+        achados = vs.similarity_search_by_vector_with_relevance_scores(vetor, k=1, filter={"doc_id": pid})
+        return 1.0 - float(achados[0][1]) if achados else None
+
+    if not melhor:
+        return {}, sim_do_pai
+    pais = _store.mget(list(melhor))
+    saida = {}
+    for pid, pai in zip(melhor, pais):
+        if pai is None or not _visivel((pai.metadata or {}).get("nome_arquivo"), ocultos, escopo):
+            continue
+        pai.id = pid
+        saida[pid] = (melhor[pid], pai)
+    return saida, sim_do_pai
+
+
+def _visivel(nome: Optional[str], ocultos: set, escopo: Optional[set]) -> bool:
+    """O arquivo pode entrar na resposta: não está sendo indexado e é da auditoria (REC-9)."""
+    return nome not in ocultos and (escopo is None or nome in escopo)
+
+
+def _busca_lexica(query: str, k: int, ocultos: set, escopo: Optional[set] = None) -> dict:
+    """
+    {id do pai: (bm25, cobertura léxica, Document)} para todo pai com pontuação > 0.
+
+    Com `escopo` (REC-9) só entram pais da auditoria, mas o IDF continua o do
+    índice inteiro: é com ele que o limiar de relevância foi calibrado (10/11).
+    """
+    bm25 = get_bm25_retriever(k=k)
+    if bm25 is None:
+        return {}
+    termos = _termos_da_pergunta(query)
+    if not termos:
+        return {}
+    vec = bm25.vectorizer
+    escores = vec.get_scores(bm25_preprocess(query))
+    # Termo que não existe no acervo pesa como o mais raro possível: pergunta
+    # cujas palavras o acervo nunca viu não está coberta por ele.
+    idf_ausente = math.log(vec.corpus_size + 0.5) - math.log(0.5)
+    pesos = {t: vec.idf.get(t, idf_ausente) for t in termos}
+    total = sum(max(p, 0.0) for p in pesos.values()) or 1.0
+
+    saida = {}
+    for i, doc in enumerate(bm25.docs):
+        if escores[i] <= 0 or not _visivel((doc.metadata or {}).get("nome_arquivo"), ocultos, escopo):
+            continue
+        freqs = vec.doc_freqs[i]
+        cobertura = sum(max(p, 0.0) for t, p in pesos.items() if t in freqs) / total
+        saida[doc.id] = (float(escores[i]), cobertura, doc)
+    return saida
+
+
+def recuperar_documentos(
+    query: str,
+    k: int = 10,
+    filter_query: Optional[str] = None,
+    escopo: Optional[Collection[str]] = None,
+) -> Recuperacao:
+    """
+    Busca híbrida (densa + BM25) com relevância MEDIDA por documento (REC-2).
+
+    A versão anterior (EnsembleRetriever) devolvia sempre os k primeiros por
+    posição, sem pontuação absoluta: uma pergunta sobre algo que o acervo não
+    tem recebia 10 trechos do mesmo jeito, e abster-se dependia de o modelo
+    perceber sozinho que nada servia. Aqui cada pai recebe uma relevância
+
+        relevancia = sim_densa + RELEVANCE_LEXICAL_WEIGHT * cobertura_lexica
+
+    - `sim_densa`: cosseno do filho mais próximo da pergunta;
+    - `cobertura_lexica`: fração do peso (IDF) das palavras de conteúdo da
+      pergunta presente no pai — o que pega número de norma, sigla e código,
+      que a busca densa enxerga mal;
+
+    e só entra no contexto com relevancia >= RELEVANCE_MIN_SCORE. Combinar é
+    medido, não gosto: sozinho, o cosseno do nomic não separa (pergunta sobre a
+    capital da Austrália chegou a 0,753 contra o acervo; pai com o fato
+    perguntado, a 0,713), e as duas medidas juntas separam com folga — ver
+    `tools/calibrar_relevancia.py` e PROJECT_CONTEXT §3 (Etapa 3).
+
+    A página pedida explicitamente na pergunta (filtro determinístico) entra
+    sempre. A ordem é a fusão por posição das duas buscas (RRF, como fazia o
+    EnsembleRetriever, pesos iguais). Falha de uma das buscas não é engolida em
+    silêncio (a lição do `rank_bm25` ausente, §6 de 11/09): vira `degradacoes`,
+    que vai para o dossiê.
+
+    `query` alimenta a busca; `filter_query` (a pergunta ORIGINAL do usuário,
+    BUG-COND-1) alimenta os filtros determinísticos de página e arquivo.
+
+    `escopo` (REC-9): os arquivos da auditoria. Só eles entram — na busca densa,
+    na BM25, no filtro de página e na menção a arquivo. None = o índice inteiro
+    (consultas anteriores ao REC-9 e ferramentas de medição). Antes, toda
+    auditoria consultava o índice de TODAS: o `Brain-Docs - Artefatos.pdf`,
+    importado por uma auditoria que nem existe mais, entrava no contexto de
+    perguntas de outra que listava só o contrato, o edital e a resolução.
     """
     filter_ref = filter_query if filter_query is not None else query
+    escopo_set = None if escopo is None else set(escopo)
     page_num = detect_page_number(filter_ref)
-    filename = detect_filename_mention(filter_ref)
-
-    page_docs = []
-    if page_num is not None:
-        print(f"[vector_ops] Página identificada na consulta: {page_num} (Filtro de arquivo: {filename or 'Todos'})")
-        page_docs = get_documents_by_page(page_num, filename)
-        print(f"[vector_ops] Documentos determinísticos encontrados para a página {page_num}: {len(page_docs)}")
-
-    try:
-        hybrid_retriever = get_hybrid_retriever(k_dense=k, k_bm25=k)
-        hybrid_docs = hybrid_retriever.invoke(query)
-    except Exception as e:
-        print(f"[vector_ops] Falha no EnsembleRetriever ({e}), caindo de volta para o ParentDocumentRetriever...")
-        dense_retriever = get_parent_document_retriever()
-        dense_retriever.search_kwargs["k"] = k
-        hybrid_docs = dense_retriever.invoke(query)
-
-    # Arquivo ainda em indexacao (ou em remocao) nao entra na resposta: seus
-    # lotes aparecem no indice um a um, e um documento conhecido so em parte
-    # leva o modelo a afirmar com seguranca coisas sobre o que ele nao leu.
+    filename = detect_filename_mention(filter_ref, escopo_set)
+    # A pergunta pode citar pelo nome um arquivo indexado que não é da auditoria.
+    # Aí a página pedida é DELE: tomar a página N dos documentos da auditoria
+    # responderia sobre outro arquivo como se fosse o pedido.
+    fora_do_escopo = None
+    if escopo_set is not None and filename is None:
+        citado = detect_filename_mention(filter_ref)
+        fora_do_escopo = citado if citado and citado not in escopo_set else None
     ocultos = nomes_em_indexacao()
-    if ocultos:
-        hybrid_docs = [d for d in hybrid_docs if (d.metadata or {}).get("nome_arquivo") not in ocultos]
-        page_docs = [d for d in page_docs if (d.metadata or {}).get("nome_arquivo") not in ocultos]
+    degradacoes: List[str] = []
 
-    ordered_docs = []
-    seen_contents = set()
+    if escopo_set is not None and not (escopo_set - ocultos):
+        # Auditoria sem documento disponível: nada a consultar.
+        return Recuperacao(docs=[], escopo=sorted(escopo_set), pagina_pedida=page_num,
+                           arquivo_fora_do_escopo=fora_do_escopo)
+
+    page_docs: List[Document] = []
+    if page_num is not None and not fora_do_escopo:
+        print(f"[vector_ops] Página identificada na consulta: {page_num} (Filtro de arquivo: {filename or 'Todos'})")
+        page_docs = [d for d in get_documents_by_page(page_num, filename)
+                     if _visivel((d.metadata or {}).get("nome_arquivo"), ocultos, escopo_set)]
+        print(f"[vector_ops] Documentos determinísticos encontrados para a página {page_num}: {len(page_docs)}")
+    elif fora_do_escopo:
+        print(f"[vector_ops] A pergunta cita '{fora_do_escopo}', que não é desta auditoria; filtro de página ignorado.")
+
+    densos: dict = {}
+    sim_do_pai = None
+    try:
+        densos, sim_do_pai = _busca_densa(query, ocultos, escopo_set)
+    except Exception as e:
+        degradacoes.append(f"busca densa indisponível ({type(e).__name__}: {e})")
+    lexicos: dict = {}
+    try:
+        lexicos = _busca_lexica(query, k, ocultos, escopo_set)
+    except Exception as e:
+        degradacoes.append(f"busca lexical (BM25) indisponível ({type(e).__name__}: {e})")
+
+    candidatos: dict = {}
+
+    def candidato(chave: str, doc: Document) -> CandidatoAvaliado:
+        if chave not in candidatos:
+            candidatos[chave] = CandidatoAvaliado(doc=doc, chave=chave)
+        return candidatos[chave]
 
     for doc in page_docs:
-        key = (
-            doc.metadata.get("nome_arquivo", ""),
-            doc.metadata.get("pagina", ""),
-            doc.page_content.strip()[:150]
-        )
-        if key not in seen_contents:
-            seen_contents.add(key)
-            ordered_docs.append(doc)
+        candidato(str(doc.id), doc).por_pagina = True
 
-    for doc in hybrid_docs:
-        key = (
-            doc.metadata.get("nome_arquivo", ""),
-            doc.metadata.get("pagina", ""),
-            doc.page_content.strip()[:150]
-        )
-        if key not in seen_contents:
-            seen_contents.add(key)
-            ordered_docs.append(doc)
+    ordem_densa = sorted(densos, key=lambda c: densos[c][0], reverse=True)
+    for pos, chave in enumerate(ordem_densa):
+        c = candidato(chave, densos[chave][1])
+        c.sim_densa = densos[chave][0]
+        c.rrf += 0.5 / (60 + pos + 1)
 
-    return ordered_docs[:k]
+    ordem_lexica = sorted(lexicos, key=lambda c: lexicos[c][0], reverse=True)[:max(k, 1) * 2]
+    for pos, chave in enumerate(ordem_lexica):
+        candidato(chave, lexicos[chave][2]).rrf += 0.5 / (60 + pos + 1)
+
+    falha_sim = False
+    for c in candidatos.values():
+        if c.chave in lexicos:
+            c.bm25, c.cobertura_lexica = lexicos[c.chave][0], lexicos[c.chave][1]
+        if c.sim_densa is None and sim_do_pai is not None and not falha_sim:
+            try:
+                c.sim_densa = sim_do_pai(c.chave)
+            except Exception as e:
+                falha_sim = True
+                degradacoes.append(f"similaridade de pais achados só pela BM25 indisponível ({type(e).__name__}: {e})")
+        c.relevancia = (c.sim_densa or 0.0) + settings.RELEVANCE_LEXICAL_WEIGHT * c.cobertura_lexica
+        if c.por_pagina:
+            c.pertinente, c.motivo = True, "página pedida na pergunta"
+        elif c.relevancia >= settings.RELEVANCE_MIN_SCORE:
+            c.pertinente, c.motivo = True, "acima do limiar"
+        else:
+            c.motivo = "abaixo do limiar"
+
+    for d in degradacoes:
+        print(f"[vector_ops] DEGRADAÇÃO: {d}")
+
+    ordenados = sorted(candidatos.values(), key=lambda c: (not c.por_pagina, -c.rrf))
+    pertinentes = [c for c in ordenados if c.pertinente][:k]
+
+    return Recuperacao(
+        docs=[c.doc for c in pertinentes],
+        candidatos=ordenados,
+        degradacoes=degradacoes,
+        pagina_pedida=page_num,
+        arquivo_pedido=filename,
+        escopo=None if escopo_set is None else sorted(escopo_set),
+        arquivo_fora_do_escopo=fora_do_escopo,
+    )
 
 
+def retrieve_relevant_documents(
+    query: str, k: int = 10, filter_query: Optional[str] = None, escopo: Optional[Collection[str]] = None,
+) -> List[Document]:
+    """Só os documentos pertinentes de `recuperar_documentos` (mantido para quem precisa só da lista)."""
+    return recuperar_documentos(query, k=k, filter_query=filter_query, escopo=escopo).docs

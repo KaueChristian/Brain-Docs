@@ -168,7 +168,10 @@ const ConteudoRegistro = ({ audit }: { audit: Audit }) => {
             <LinhaConsulta
               key={c.queryId}
               consulta={c}
-              estado={lidos!.get(c.queryId)!}
+              // Consulta que terminou com a lista aberta ainda não foi conferida
+              // (a releitura vem do efeito acima). Sem o "carregando", a linha
+              // lia `undefined.tipo` e derrubava a tela inteira (achado em 10/11).
+              estado={lidos?.get(c.queryId) ?? { tipo: "carregando" }}
               onLaudo={() => setLaudoDe(c.queryId)}
               onVerificar={(d) => setVerificar(d)}
             />

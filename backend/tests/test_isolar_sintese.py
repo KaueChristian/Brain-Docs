@@ -23,6 +23,7 @@ from data_processing.reproducibility import (
     salvar_dossie,
 )
 from main import app
+from tests.apoio import parecer_json, recuperacao
 
 client = TestClient(app)
 
@@ -101,7 +102,7 @@ def _doc():
 def test_chat_isola_a_sintese_antes_de_redigir():
     ordem = []
     with patch("api.routes.get_llm", return_value=_llm_semantic(ordem)), patch(
-        "api.routes.retrieve_relevant_documents", return_value=[_doc()]
+        "api.routes.recuperar_documentos", return_value=recuperacao(_doc())
     ), patch("api.routes.isolar_sintese", _gravador(ordem)):
         res = client.post("/api/chat", json={"question": "Qual o prazo?"})
 
@@ -112,7 +113,7 @@ def test_chat_isola_a_sintese_antes_de_redigir():
 def test_chat_stream_isola_a_sintese_antes_de_redigir():
     ordem = []
     with patch("api.routes.get_llm", return_value=_llm_semantic(ordem)), patch(
-        "api.routes.retrieve_relevant_documents", return_value=[_doc()]
+        "api.routes.recuperar_documentos", return_value=recuperacao(_doc())
     ), patch("api.routes.isolar_sintese", _gravador(ordem)):
         res = client.post("/api/chat/stream", json={"question": "Qual o prazo?"})
         corpo = res.text

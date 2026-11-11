@@ -72,11 +72,86 @@ export interface SourceItem {
   page?: number | string | null;
 }
 
+/*
+ * Parecer estruturado e conferido (Etapa 3, PRM-2/PRM-3). Espelha
+ * `backend/ai_engine/parecer.py` (`ParecerVerificado`); os nomes ficam como lá.
+ * É o que o leitor de documentos (Etapa 4) usa para abrir o PDF na página
+ * citada e desenhar o destaque (`verificacao.coordenadas`) — ver
+ * `features/visualizador/marcacoes.ts`.
+ */
+
+export type EstadoEvidencia = "EVIDENCIA_DIRETA" | "APROXIMACAO_FUNDAMENTADA" | "ABSTENCAO";
+
+/** Uma faixa (uma linha do trecho) na página, em coordenadas 0..1. */
+export interface CaixaTrecho {
+  pagina: number;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/** Onde o backend achou o trecho citado pelo modelo (ou que não achou). */
+export interface LocalizacaoTrecho {
+  situacao: "conferido" | "local_corrigido" | "nao_localizado" | "sem_trecho";
+  arquivo_declarado: string;
+  pagina_declarada?: number | null;
+  paginas: number[];
+  /** O texto do DOCUMENTO no lugar achado (não a cópia do modelo). */
+  trecho_localizado?: string | null;
+  cobertura: number;
+  coordenadas: CaixaTrecho[];
+}
+
+export interface EvidenciaVerificada {
+  /** Arquivo e página verdadeiros (já corrigidos, se o modelo errou). */
+  arquivo: string;
+  pagina?: number | null;
+  trecho_citado: string;
+  fundamento: string;
+  verificacao: LocalizacaoTrecho;
+}
+
+export interface DesvioVerificado {
+  tipo: "NAO_CONFORMIDADE" | "LACUNA" | "CITACAO_INEXISTENTE";
+  descricao: string;
+  arquivo?: string | null;
+  pagina?: number | null;
+  trecho_citado?: string | null;
+  verificacao: LocalizacaoTrecho;
+  /** `sistema`: acrescentado pelo código (ex.: citação inexistente que o modelo omitiu). */
+  origem: "modelo" | "sistema";
+}
+
+export interface ParecerEstruturado {
+  versao: number;
+  estado: EstadoEvidencia;
+  /** O que o modelo declarou; `null` quando o sistema se absteve sem chamar o modelo. */
+  estado_declarado?: string | null;
+  parecer: string;
+  lacuna: string;
+  base_normativa: EvidenciaVerificada[];
+  desvios_materiais: DesvioVerificado[];
+  relacao_evidencias: { arquivo: string; pagina?: number | null; conferido: boolean }[];
+  /** Cada correção que o backend fez sobre o que o modelo disse. */
+  ajustes: string[];
+  referencias_nao_evidenciadas: string[];
+  origem: "modelo" | "sistema";
+}
+
+/** O que chega no fim do stream além das fontes e do ID do dossiê. */
+export interface ParecerFinal {
+  /** O parecer conferido, em markdown. Substitui o rascunho que veio nos `token`. */
+  answer?: string;
+  /** `null` na rota tabular (o agente Pandas não produz parecer estruturado). */
+  parecer?: ParecerEstruturado | null;
+}
+
 export interface ChatStreamHandlers {
   onStage: (stage: ChatStage, info: StageInfo) => void;
   onToken: (text: string) => void;
-  /** Fim do parecer, com os trechos que de fato entraram no contexto e o ID do dossiê. */
-  onDone?: (sources: SourceItem[], queryId?: string) => void;
+  /** Fim do parecer, com os trechos que de fato entraram no contexto, o ID do dossiê e o parecer final. */
+  onDone?: (sources: SourceItem[], queryId?: string, final?: ParecerFinal) => void;
   /** Interrompe a leitura do stream (botão de parar). */
   signal?: AbortSignal;
 }
@@ -107,6 +182,9 @@ interface StreamEvent extends StageInfo {
   sources?: SourceItem[];
   /** `null` quando o backend não conseguiu gravar o dossiê da consulta. */
   query_id?: string | null;
+  /** No `done` (Etapa 3): o parecer conferido, que substitui o rascunho do stream. */
+  answer?: string;
+  parecer?: ParecerEstruturado | null;
 }
 
 /** O que o backend informa sobre os modelos em uso (`GET /api/status`). */
@@ -151,6 +229,8 @@ export interface ParametrosExecucao {
   /** Vazio quando o modelo de síntese não foi chamado (TABULAR, abstenção). */
   system_prompt_sha256: string;
   llm_digest?: string | null;
+  /** Etapa 3: JSON Schema da saída do modelo; ausente nos registros em texto livre. */
+  formato_saida?: Record<string, unknown> | null;
 }
 
 /** `GET /api/reproducibility/{id}`: o dossiê e a conferência do selo feita agora. */
@@ -172,6 +252,9 @@ export interface Dossie {
   tokens_prompt_estimados: number;
   tokens_resposta_estimados: number;
   dossie_sha256?: string | null;
+  /** Etapa 3: o JSON que o modelo gerou e o parecer depois da conferência. */
+  resposta_bruta?: string | null;
+  parecer_estruturado?: ParecerEstruturado | null;
   /** `false`: o conteúdo não confere com o selo (alterado, ou anterior ao selo completo). */
   integridade_ok: boolean;
 }
@@ -196,6 +279,8 @@ export interface RelatorioDeterminismo {
   prompt_sha256_reexecutado?: string | null;
   /** `null`: não houve prompt para comparar (TABULAR). */
   prompt_identico?: boolean | null;
+  /** `false`: registro anterior à Etapa 3 refeito no formato de hoje — o sistema mudou. */
+  formato_identico?: boolean | null;
   tempo_reexecucao_ms: number;
 }
 
@@ -217,6 +302,16 @@ export class DossieAdulteradoError extends Error {
 
 export const apiService = {
   /**
+   * Endereço do PDF indexado (`GET /api/documents/file`), para o leitor de
+   * documentos (Etapa 4). É a cópia que a ingestão leu — a mesma de onde saíram
+   * as coordenadas do destaque —, e não um arquivo do disco do usuário. Quem
+   * busca é o pdf.js; 404 quer dizer que o documento saiu do acervo.
+   */
+  urlDoDocumento(fileName: string): string {
+    return `${API_BASE_URL}/api/documents/file?filename=${encodeURIComponent(fileName)}`;
+  },
+
+  /**
    * Backend no ar e modelos em uso; `null` quando não responde. O nome do
    * modelo vem daqui para a tela não afirmar um modelo que não está rodando.
    */
@@ -237,16 +332,22 @@ export const apiService = {
    * parecer assim que o modelo o gera, além da etapa corrente enquanto ainda
    * não há texto — a resposta leva de 30s a 2min e antes disso a tela ficava
    * parada, sem indicar se o sistema estava trabalhando.
+   *
+   * Desde a Etapa 3 os `token` são o RASCUNHO (o modelo gera JSON e o backend o
+   * mostra em markdown enquanto chega). O parecer que vale — conferido contra
+   * os documentos — vem no `done` e é o que esta função devolve.
    */
   async chatStream(
     question: string,
     history: { role: string; content: string }[],
     handlers: ChatStreamHandlers,
+    /** REC-9: os documentos da auditoria. A consulta só usa estes; lista vazia = o sistema se abstém. */
+    documentos: string[],
   ): Promise<string> {
     const res = await fetch(`${API_BASE_URL}/api/chat/stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question, history }),
+      body: JSON.stringify({ question, history, documentos }),
       signal: handlers.signal,
     });
 
@@ -260,6 +361,7 @@ export const apiService = {
     const decoder = new TextDecoder();
     let buffer = "";
     let answer = "";
+    let final: string | undefined;
 
     for (;;) {
       const { done, value } = await reader.read();
@@ -292,15 +394,20 @@ export const apiService = {
           answer += evento.text;
           handlers.onToken(evento.text);
         } else if (evento.type === "done") {
-          handlers.onDone?.(evento.sources ?? [], evento.query_id ?? undefined);
+          if (evento.answer) final = evento.answer;
+          handlers.onDone?.(evento.sources ?? [], evento.query_id ?? undefined, {
+            answer: evento.answer,
+            parecer: evento.parecer,
+          });
         } else if (evento.type === "error") {
           throw new Error(evento.detail || "Falha ao gerar a resposta.");
         }
       }
     }
 
-    if (!answer.trim()) throw new Error("O modelo não retornou nenhuma resposta.");
-    return answer.trim();
+    const parecer = (final ?? answer).trim();
+    if (!parecer) throw new Error("O modelo não retornou nenhuma resposta.");
+    return parecer;
   },
 
   /**

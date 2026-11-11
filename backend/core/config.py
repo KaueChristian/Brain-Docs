@@ -30,7 +30,11 @@ class Settings:
     # 400 tokens; 1.536 da ~4x de folga para pareceres longos. Quando o teto e
     # atingido, a resposta sai com um aviso explicito (`routes.AVISO_CORTE`),
     # nunca cortada em silencio.
-    OLLAMA_NUM_PREDICT = int(os.getenv("OLLAMA_NUM_PREDICT", "1536"))
+    # 1.536 -> 2.048 na Etapa 3 (10/11/2026): com a saida em JSON na ordem
+    # evidencia -> conclusao, o parecer e o ULTIMO campo, entao um corte no teto
+    # perde justamente a conclusao. Maximo medido no gabarito: 1.234 tokens
+    # (antes, em markdown, 353). O orcamento da entrada (CTX-1) desconta o teto.
+    OLLAMA_NUM_PREDICT = int(os.getenv("OLLAMA_NUM_PREDICT", "2048"))
 
     # Reserva da janela para instrucoes do prompt, historico e a resposta. O
     # que sobra e o teto do contexto documental (ver `montar_contexto`).
@@ -42,6 +46,64 @@ class Settings:
     # deixava so ~470 tokens de folga; com 4.000 a folga cobre ~11% de vies
     # sobre o contexto documental inteiro sem cair no corte silencioso da janela.
     CONTEXT_TOKEN_RESERVE = int(os.getenv("CONTEXT_TOKEN_RESERVE", "4000"))
+
+    # CTX-1 (Etapa 3): o orcamento do contexto documental deixou de ser "janela
+    # menos uma reserva fixa" e passou a ser CONTADO por consulta: janela menos
+    # o teto da resposta, menos uma margem, menos o que o prompt de fato leva
+    # alem dos documentos (instrucoes, alerta de premissa, historico e
+    # pergunta). A reserva fixa acima so vale para quem chama `montar_contexto`
+    # sem orcamento (testes antigos). Medido em 10/09: com 4 turnos de historico
+    # a entrada passava de 6.800 tokens sem nada contar o historico.
+    CONTEXT_SAFETY_MARGIN = int(os.getenv("CONTEXT_SAFETY_MARGIN", "256"))
+    # O orcamento e contado em cl100k e o qwen2.5 tokeniza mais (digito a
+    # digito): ~3% em texto normativo, ate ~18% numa frase so de valores em R$
+    # (`tools/calibrate_tokenizer.py`, 24/09). 1,12 cobre o texto real do
+    # acervo, que mistura os dois; o que sobrar de vies cai na margem acima.
+    TOKENIZER_BIAS_FACTOR = float(os.getenv("TOKENIZER_BIAS_FACTOR", "1.12"))
+
+    # CTX-2 (Etapa 3): historico limitado. A tela reenviava a conversa inteira,
+    # inclusive a pergunta atual, a cada consulta; o historico ia inteiro para o
+    # roteador, para a reescrita e para a sintese, sem limite nenhum.
+    HISTORY_TOKEN_BUDGET = int(os.getenv("HISTORY_TOKEN_BUDGET", "1200"))
+    HISTORY_MAX_MESSAGES = int(os.getenv("HISTORY_MAX_MESSAGES", "6"))
+    # Parecer anterior entra no historico so pela conclusao (secao "Parecer"),
+    # e no maximo com este tamanho: a Base Normativa e a Relacao de Evidencias
+    # dele citam paginas de um contexto que nao esta no prompt atual, e reenvia-
+    # las convidaria o modelo a citar o que nao leu nesta consulta.
+    HISTORY_AI_MAX_TOKENS = int(os.getenv("HISTORY_AI_MAX_TOKENS", "300"))
+
+    # REC-2 (Etapa 3): limiar de relevancia. Cada documento-pai recebe
+    #   relevancia = cosseno do melhor filho + PESO * cobertura lexical (IDF)
+    # e so entra no contexto com relevancia >= RELEVANCE_MIN_SCORE. Sem nenhum
+    # pertinente, o sistema se abstem SEM chamar o modelo. Calibrado no acervo
+    # real com `tools/calibrar_relevancia.py` (10/11/2026): o cosseno sozinho
+    # nao separa (pergunta fora do acervo ate 0,753; pai com o fato a partir de
+    # 0,713), a combinacao separa: melhor pai com o fato >= 1,007 nas 10
+    # perguntas do gabarito; melhor candidato de 8 perguntas fora do acervo
+    # <= 0,848; pior pergunta legitima sobre o acervo (so de passagem nele)
+    # 0,897. O limiar fica no meio da faixa vazia entre 0,848 e 0,897, porque
+    # errar para cima custa mais: abstencao indevida recusa o que o acervo sabe,
+    # passagem indevida so devolve ao modelo a decisao de se abster.
+    RELEVANCE_MIN_SCORE = float(os.getenv("RELEVANCE_MIN_SCORE", "0.87"))
+    RELEVANCE_LEXICAL_WEIGHT = float(os.getenv("RELEVANCE_LEXICAL_WEIGHT", "0.3"))
+    # Quantos filhos a busca densa examina para pontuar os pais.
+    RELEVANCE_CHILD_POOL = int(os.getenv("RELEVANCE_CHILD_POOL", "40"))
+
+    # ING-2 (Etapa 3): pre-processamento OpenCV das paginas que vao para o OCR.
+    # Cada passo liga e desliga sozinho, e o padrao de cada um vem de medicao
+    # (`tools/medir_preprocessamento_ocr.py`, 10/11/2026: 7 paginas com texto
+    # verdadeiro conhecido, escaneamento simulado leve e forte, docTR real):
+    #   - deskew: escaneamento forte (3,5 graus) de 55,8% para 98,2% das
+    #     palavras; leve, de 97,2% para 98,5%. Caixas no lugar certo depois da
+    #     rotacao inversa (erro mediano ~0,1% da largura). LIGADO.
+    #   - denoise: com o deskew ligado, nenhum ganho medido (98,5 = 98,5;
+    #     98,2 = 98,2) e +0,25 s por pagina. DESLIGADO ate haver acervo
+    #     escaneado real em que ele ajude.
+    #   - binarizacao: PIORA cerca de 2 pontos (o docTR e uma rede treinada em
+    #     imagem comum de documento). DESLIGADO.
+    OCR_DESKEW = os.getenv("OCR_DESKEW", "true").lower() == "true"
+    OCR_DENOISE = os.getenv("OCR_DENOISE", "false").lower() == "true"
+    OCR_BINARIZE = os.getenv("OCR_BINARIZE", "false").lower() == "true"
 
     DATA_DIR = os.getenv("DATA_DIR", "../data/raw_pdfs")
     CHROMA_PERSIST_DIR = os.getenv("CHROMA_PERSIST_DIR", "../data/chromadb_store")

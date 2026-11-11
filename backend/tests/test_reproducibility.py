@@ -23,7 +23,9 @@ from data_processing.reproducibility import (
     reexecutar_consulta,
     salvar_dossie,
 )
+from ai_engine.parecer import SCHEMA_PARECER
 from main import app
+from tests.apoio import parecer_json, recuperacao
 
 client = TestClient(app)
 
@@ -485,13 +487,119 @@ def test_reexecucao_acervo_atual_detecta_mudanca_de_conteudo_pelo_hash_do_prompt
     qid = salvar_dossie(_dossie(documentos_consultados=[antigo], system_prompt="P0", resposta="2025"))
     novo = MagicMock(page_content="vigência até 2030", metadata={"nome_arquivo": "a.pdf", "pagina": 1})
     llm = MagicMock()
-    llm.invoke.return_value = MagicMock(content="2030")
-    with patch("data_processing.vector_ops.retrieve_relevant_documents", return_value=[novo]):
+    llm.invoke.return_value = MagicMock(content=parecer_json("2030"), response_metadata={})
+    with patch("data_processing.vector_ops.recuperar_documentos", return_value=recuperacao(novo)):
         rel = reexecutar_consulta(qid, modo="acervo_atual", llm=llm)
     assert rel.prompt_identico is False
     assert rel.respostas_identicas is False
     assert rel.fontes_alteradas is False  # mesmo arquivo/página; o que mudou foi o conteúdo
     assert rel.prompt_sha256_reexecutado != rel.prompt_sha256_original
+    # dossiê anterior à Etapa 3 (markdown livre) refeito pelo pipeline de hoje (JSON):
+    # a diferença também é do sistema, e o relatório diz isso
+    assert rel.formato_identico is False
+    assert llm.invoke.call_args.kwargs["format"] == SCHEMA_PARECER
+
+
+def test_dossie_anterior_a_etapa_3_continua_conferindo():
+    """
+    Os campos da Etapa 3 (resposta_bruta, parecer_estruturado, formato_saida) não
+    existem nos dossiês gravados antes dela. Se entrassem no selo mesmo ausentes,
+    TODO dossiê antigo passaria a "não confere" só porque o modelo ganhou campos.
+    """
+    qid = salvar_dossie(_dossie())
+    arq = pathlib.Path(settings.AUDIT_LOG_DIR) / f"{qid}.json"
+    dados = json.loads(arq.read_text(encoding="utf-8"))
+    # `escopo` (REC-9) também é posterior: um dossiê da época não o tinha.
+    for campo in ("resposta_bruta", "parecer_estruturado", "escopo"):
+        dados.pop(campo)
+    dados["parametros"].pop("formato_saida")
+    # o JSON e o selo como a versão anterior gravava: o selo era o SHA-256 de
+    # todos os campos que EXISTIAM, sem nenhuma menção aos campos novos
+    corpo = {k: v for k, v in dados.items() if k != "dossie_sha256"}
+    dados["dossie_sha256"] = _calcular_sha256(
+        json.dumps(corpo, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+    arq.chmod(stat.S_IWRITE | stat.S_IREAD)
+    arq.write_text(json.dumps(dados), encoding="utf-8")
+
+    assert verificar_integridade(obter_dossie(qid))
+
+
+def test_dossie_anterior_ao_escopo_por_auditoria_continua_conferindo():
+    """
+    Dossiê da Etapa 3 gravado antes do REC-9: parecer estruturado, JSON cru e
+    esquema da saída presentes (como gravava a síntese em JSON), `escopo` ausente.
+    O selo é calculado como a versão da Etapa 3 calculava: sobre todos os campos.
+    """
+    qid = salvar_dossie(_dossie(
+        parametros=ParametrosExecucao(**_PARAMS, formato_saida=SCHEMA_PARECER),
+        resposta_bruta='{"parecer": "x"}', parecer_estruturado={"estado": "ABSTENCAO"},
+    ))
+    arq = pathlib.Path(settings.AUDIT_LOG_DIR) / f"{qid}.json"
+    dados = json.loads(arq.read_text(encoding="utf-8"))
+    dados.pop("escopo")
+    corpo = {k: v for k, v in dados.items() if k != "dossie_sha256"}
+    dados["dossie_sha256"] = _calcular_sha256(
+        json.dumps(corpo, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+    arq.chmod(stat.S_IWRITE | stat.S_IREAD)
+    arq.write_text(json.dumps(dados), encoding="utf-8")
+
+    dossie = obter_dossie(qid)
+    assert dossie.escopo is None
+    assert verificar_integridade(dossie)
+
+
+@pytest.mark.parametrize("trocar", [None, ["OUTRO.pdf"], []])
+def test_alterar_o_escopo_de_dossie_novo_e_detectado(trocar):
+    """O recorte da auditoria é parte do que foi registrado: apagá-lo ou trocá-lo não passa."""
+    qid = salvar_dossie(_dossie(escopo=["CONTRATO_045_2024.pdf", "EDITAL_PREGAO_12_2024.pdf"]))
+    assert verificar_integridade(obter_dossie(qid))
+    arq = pathlib.Path(settings.AUDIT_LOG_DIR) / f"{qid}.json"
+    dados = json.loads(arq.read_text(encoding="utf-8"))
+    dados["escopo"] = trocar
+    arq.chmod(stat.S_IWRITE | stat.S_IREAD)
+    arq.write_text(json.dumps(dados), encoding="utf-8")
+    assert not verificar_integridade(obter_dossie(qid))
+
+
+def test_apagar_campo_da_etapa_3_de_dossie_novo_e_detectado():
+    qid = salvar_dossie(_dossie(resposta_bruta='{"parecer": "x"}', parecer_estruturado={"estado": "ABSTENCAO"}))
+    assert verificar_integridade(obter_dossie(qid))
+    arq = pathlib.Path(settings.AUDIT_LOG_DIR) / f"{qid}.json"
+    dados = json.loads(arq.read_text(encoding="utf-8"))
+    dados["parecer_estruturado"] = None
+    arq.chmod(stat.S_IWRITE | stat.S_IREAD)
+    arq.write_text(json.dumps(dados), encoding="utf-8")
+    assert not verificar_integridade(obter_dossie(qid))
+
+
+def test_abstencao_do_sistema_refeita_hoje_nao_e_tida_como_mudanca_do_sistema():
+    # abstenção da Etapa 3 (sem chamar o modelo): não há esquema gravado, mas é
+    # do pipeline de hoje — "O sistema mudou" seria falso
+    qid = salvar_dossie(_dossie(resposta="ABSTENÇÃO", parecer_estruturado={"estado": "ABSTENCAO", "origem": "sistema"}))
+    with patch("data_processing.vector_ops.recuperar_documentos", return_value=recuperacao()):
+        rel = reexecutar_consulta(qid, modo="acervo_atual", llm=MagicMock())
+    assert rel.formato_identico is True
+
+
+def test_reexecucao_mesmo_contexto_de_dossie_estruturado_usa_o_esquema_gravado():
+    esquema_gravado = {"type": "object", "properties": {"parecer": {"type": "string"}}}
+    params = ParametrosExecucao(**{**_PARAMS, "formato_saida": esquema_gravado})
+    trecho = construir_documento_consultado(
+        MagicMock(metadata={"pagina_inicial": 1, "pagina_final": 1}),
+        SourceItem(content="O contrato vigora até 31/12/2025.", filename="a.pdf", page=1),
+    )
+    qid = salvar_dossie(_dossie(system_prompt="P", parametros=params, documentos_consultados=[trecho],
+                                resposta="x", resposta_bruta="{}", parecer_estruturado={}))
+    llm = MagicMock()
+    llm.invoke.return_value = MagicMock(
+        content=parecer_json("Vigora até 31/12/2025.", base=[("a.pdf", 1, "O contrato vigora até 31/12/2025.", "prazo")]),
+        response_metadata={},
+    )
+    rel = reexecutar_consulta(qid, modo="mesmo_contexto", llm=llm)
+    assert llm.invoke.call_args.kwargs["format"] == esquema_gravado
+    assert rel.formato_identico is True
+    # a citação refeita é conferida contra o trecho gravado no dossiê
+    assert "trecho conferido no documento" in rel.resposta_reexecutada
 
 
 # --- Gravação nas rotas de chat ---
@@ -524,22 +632,30 @@ def test_chat_stream_tabular_salva_dossie_e_emite_query_id(get_llm, _pandas, _df
 @patch("api.routes.get_hybrid_system_prompt", return_value="PROMPT HIBRIDO FINAL")
 @patch("api.routes.get_condensed_question", return_value="busca")
 @patch("api.routes.run_tabular_query", return_value={"answer": "soma=4", "logs": []})
-@patch("api.routes.retrieve_relevant_documents")
+@patch("api.routes.recuperar_documentos")
 @patch("api.routes.get_llm")
 def test_chat_stream_hibrido_grava_prompt_exato_resposta_e_trechos(get_llm, retrieve, _pandas, _cond, _prompt):
     llm = _llm_roteando_para("HYBRID")
+    bruto = parecer_json("Há sigilo.", base=[("acordo.pdf", 3, "Cláusula 9 sigilo", "cláusula")])
+    meio = len(bruto) // 2
     llm.stream.return_value = [
-        MagicMock(content="Par", response_metadata={}),
-        MagicMock(content="ecer", response_metadata={}),
+        MagicMock(content=bruto[:meio], response_metadata={}),
+        MagicMock(content=bruto[meio:], response_metadata={"done_reason": "stop"}),
     ]
     get_llm.return_value = llm
-    retrieve.return_value = [
+    retrieve.return_value = recuperacao(
         MagicMock(page_content="Cláusula 9 sigilo", metadata={"nome_arquivo": "acordo.pdf", "pagina": 3})
-    ]
+    )
     res = client.post("/api/chat/stream", json={"question": "Há sigilo?"})
     done = [e for e in _ler_sse(res.text) if e["type"] == "done"][0]
     d = obter_dossie(done["query_id"])
-    assert d.resposta == "Parecer"
+    # o dossiê guarda o markdown que a tela mostrou E o JSON que o modelo gerou
+    assert d.resposta == done["answer"]
+    assert "Há sigilo." in d.resposta
+    assert d.resposta_bruta == bruto
+    assert d.parecer_estruturado == done["parecer"]
+    assert d.parametros.formato_saida == SCHEMA_PARECER
+    assert llm.stream.call_args.kwargs["format"] == SCHEMA_PARECER
     assert d.system_prompt == "PROMPT HIBRIDO FINAL"
     assert d.parametros.system_prompt_sha256 == _calcular_sha256("PROMPT HIBRIDO FINAL")
     assert d.documentos_consultados[0].filename == "acordo.pdf"

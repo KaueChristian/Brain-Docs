@@ -14,6 +14,21 @@ o unico.
 import io
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from core.config import settings
+
+
+@pytest.fixture(autouse=True)
+def sem_preprocessamento(monkeypatch):
+    """
+    Estes testes entregam ao pipeline imagens falsas (MagicMock) e medem o
+    ROTEAMENTO nativo x OCR, não a imagem. O pré-processamento OpenCV (ING-2)
+    tem testes próprios em `test_preprocessamento_ocr.py`.
+    """
+    for chave in ("OCR_DESKEW", "OCR_DENOISE", "OCR_BINARIZE"):
+        monkeypatch.setattr(settings, chave, False)
+
 from data_processing.ocr_pipeline import (
     avaliar_legibilidade,
     extrair_paginas,

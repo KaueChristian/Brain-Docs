@@ -235,6 +235,14 @@
     from { transform: scaleY(0); }
   }
 
+  /* Destaque do trecho citado no leitor de documentos: a faixa é passada da
+     esquerda para a direita, linha a linha, como o marca-texto sobre o papel. */
+  --animate-marcar: marcar 460ms var(--ease-saida) both;
+
+  @keyframes marcar {
+    from { transform: scaleX(0); }
+  }
+
   /* Tickmark da trilha: o traço é desenhado como caneta sobre papel. */
   --animate-tick: tick 420ms var(--ease-saida) both;
 

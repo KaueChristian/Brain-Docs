@@ -382,18 +382,19 @@ def test_listagem_reflete_a_remocao(stores):
 # --------------------------------------------------------------------------
 
 def test_arquivo_em_indexacao_e_ocultado_da_recuperacao(stores, monkeypatch):
-    class Falso:
-        def invoke(self, _q):
-            return [
-                Document(page_content="trecho A", metadata={"nome_arquivo": "pela-metade.pdf", "pagina": 1}),
-                Document(page_content="trecho B", metadata={"nome_arquivo": "completo.pdf", "pagina": 1}),
-            ]
-
-    monkeypatch.setattr(vector_ops, "get_hybrid_retriever", lambda **_: Falso())
+    # Recuperação de verdade (busca densa + BM25) sobre os stores temporários;
+    # limiar de relevância desligado para o teste só medir a ocultação (a
+    # coleção do teste é L2, não cosseno, então "1 - distância" sai negativo).
+    vs, ds = stores
+    _indexar(vs, ds, "pela-metade.pdf", n_pais=1)
+    _indexar(vs, ds, "completo.pdf", n_pais=1)
+    monkeypatch.setattr(settings, "RELEVANCE_MIN_SCORE", float("-inf"))
+    vector_ops.invalidate_bm25_cache()
 
     with ingest_control.indexando("pela-metade.pdf"):
-        durante = vector_ops.retrieve_relevant_documents("qualquer coisa")
-    depois = vector_ops.retrieve_relevant_documents("qualquer coisa")
+        durante = vector_ops.retrieve_relevant_documents("texto do pai")
+    depois = vector_ops.retrieve_relevant_documents("texto do pai")
+    vector_ops.invalidate_bm25_cache()
 
     assert [d.metadata["nome_arquivo"] for d in durante] == ["completo.pdf"]
     assert {d.metadata["nome_arquivo"] for d in depois} == {"pela-metade.pdf", "completo.pdf"}

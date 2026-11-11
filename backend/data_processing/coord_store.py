@@ -128,6 +128,39 @@ def localizar_trecho(nome_arquivo: str, pagina: int, trecho: str) -> List[dict]:
     return []
 
 
+def caixas_do_trecho(nome_arquivo: str, pagina: int, trecho: str) -> List[dict]:
+    """
+    Caixas das palavras que cobrem `trecho` na pagina, procurando o trecho como
+    SUBSEQUENCIA da pagina inteira normalizada (sem acento, caixa, pontuacao e
+    espacos).
+
+    Diferente de `localizar_trecho`, aceita trecho que comeca ou termina no meio
+    de uma "palavra" do PDF -- o caso de "045/2024", que o PDF tem como uma
+    palavra so e a citacao conferida pode cortar em "2024". E o que a
+    verificacao das citacoes (PRM-3, `ai_engine/parecer.py`) usa para achar as
+    coordenadas do trecho que ela localizou no texto.
+    """
+    dados = carregar_coordenadas(nome_arquivo, pagina)
+    if not dados or not trecho:
+        return []
+    alvo = _normalizar(trecho)
+    if not alvo:
+        return []
+
+    palavras = dados["palavras"]
+    pedacos, dono = [], []
+    for i, p in enumerate(palavras):
+        n = _normalizar(p["t"])
+        pedacos.append(n)
+        dono.extend([i] * len(n))
+    pagina_inteira = "".join(pedacos)
+
+    pos = pagina_inteira.find(alvo)
+    if pos < 0:
+        return []
+    return palavras[dono[pos]:dono[pos + len(alvo) - 1] + 1]
+
+
 def agrupar_em_linhas(caixas: List[dict], tolerancia: float = 0.006) -> List[dict]:
     """
     Funde caixas de palavras vizinhas numa caixa por linha.

@@ -1,4 +1,6 @@
 import os
+from typing import Collection, Optional
+
 import pandas as pd
 from core.config import settings
 from ai_engine.llm_client import get_llm
@@ -17,16 +19,22 @@ def save_structured_file(file_bytes: bytes, filename: str) -> str:
         
     return file_path
 
-def get_all_dataframes() -> list[pd.DataFrame]:
+def get_all_dataframes(escopo: Optional[Collection[str]] = None) -> list[pd.DataFrame]:
     """
-    Lê todos os arquivos CSV e JSON do diretório estruturado e os converte em DataFrames.
+    Lê os arquivos CSV e JSON do diretório estruturado e os converte em DataFrames.
     Ignora arquivos malformados ou vazios.
+
+    `escopo` (REC-9): só as planilhas da auditoria; None = todas as da pasta.
+    Sem o escopo, o agente de cálculo usava toda planilha que qualquer auditoria
+    tivesse importado — aqui a pasta era, literalmente, o acervo.
     """
     dfs = []
     if not os.path.exists(settings.STRUCTURED_DATA_DIR):
         return dfs
-        
-    for filename in os.listdir(settings.STRUCTURED_DATA_DIR):
+
+    for filename in sorted(os.listdir(settings.STRUCTURED_DATA_DIR)):
+        if escopo is not None and filename not in escopo:
+            continue
         file_path = os.path.join(settings.STRUCTURED_DATA_DIR, filename)
         
         try:
@@ -46,12 +54,12 @@ def get_all_dataframes() -> list[pd.DataFrame]:
             
     return dfs
 
-def get_pandas_audit_agent():
+def get_pandas_audit_agent(escopo: Optional[Collection[str]] = None):
     """
-    Retorna uma tool/agente capaz de realizar cálculos em linguagem natural 
-    sobre os DataFrames em memória.
+    Retorna uma tool/agente capaz de realizar cálculos em linguagem natural
+    sobre os DataFrames em memória (só os da auditoria, com `escopo`).
     """
-    dfs = get_all_dataframes()
+    dfs = get_all_dataframes(escopo)
     
     if not dfs:
         return None
@@ -111,21 +119,21 @@ def _agente_nao_convergiu(answer: str) -> bool:
     return any(m in baixo for m in marcadores)
 
 
-def run_tabular_query(query: str, history = None) -> dict:
+def run_tabular_query(query: str, history = None, escopo: Optional[Collection[str]] = None) -> dict:
     """
     Executa uma query tabular tratando a pergunta para evitar alucinações e capturando
-    os logs de execução (código python executado).
+    os logs de execução (código python executado). `escopo`: as planilhas da auditoria.
     """
-    agent = get_pandas_audit_agent()
+    agent = get_pandas_audit_agent(escopo)
     if not agent:
         return {
             "answer": "Nenhuma planilha ou dados estruturados foram importados ainda.",
             "logs": ["Nenhum dataframe disponível em memória."]
         }
-    
+
     llm = get_llm(temperature=0.0)
 
-    dfs = get_all_dataframes()
+    dfs = get_all_dataframes(escopo)
     dfs_info = []
     for df in dfs:
         name = getattr(df, "name", "DataFrame")

@@ -84,6 +84,10 @@ class ParametrosExecucao(BaseModel):
     # None quando o Ollama não respondeu a tempo — registrar a ausência é
     # melhor que inventar um valor.
     llm_digest: Optional[str] = None
+    # Etapa 3 (PRM-3): o JSON Schema a que a saída do modelo foi restrita.
+    # None = saída em markdown livre (dossiês anteriores à Etapa 3). A
+    # reexecução usa ESTE esquema, não o do código atual.
+    formato_saida: Optional[Dict[str, Any]] = None
 
 
 class DossieConsulta(BaseModel):
@@ -112,6 +116,23 @@ class DossieConsulta(BaseModel):
     tokens_prompt_estimados: int = 0
     tokens_resposta_estimados: int = 0
     dossie_sha256: Optional[str] = None
+    # Etapa 3 (PRM-3): o que o modelo devolveu de fato (JSON) e o parecer
+    # depois da conferência das citações. `resposta` continua sendo o markdown
+    # que a tela mostrou. None nos dossiês anteriores à Etapa 3.
+    resposta_bruta: Optional[str] = None
+    parecer_estruturado: Optional[Dict[str, Any]] = None
+    # REC-9: os documentos da auditoria — o acervo que a busca PODIA consultar
+    # (lista vazia = auditoria sem documentos). A reexecução usa este mesmo
+    # recorte. None nos dossiês anteriores ao REC-9, cuja busca era no índice inteiro.
+    escopo: Optional[List[str]] = None
+
+
+# Campos criados depois do selo completo (13/10). Ausentes (None), ficam FORA do
+# selo: senão todo dossiê gravado antes deles deixaria de conferir só porque o
+# modelo ganhou um campo novo. Presentes, entram — apagar um deles de um dossiê
+# novo muda o conteúdo selado e é detectado.
+_CAMPOS_POSTERIORES = ("resposta_bruta", "parecer_estruturado", "escopo")
+_PARAMETROS_POSTERIORES = ("formato_saida",)
 
 
 class RelatorioDeterminismo(BaseModel):
@@ -136,6 +157,10 @@ class RelatorioDeterminismo(BaseModel):
     prompt_sha256_original: str = ""
     prompt_sha256_reexecutado: Optional[str] = None
     prompt_identico: Optional[bool] = None
+    # Etapa 3: a reexecução usou o mesmo formato de saída da consulta original?
+    # `False` em `acervo_atual` sobre dossiê anterior à Etapa 3 (markdown livre
+    # contra JSON conferido): aí a diferença é do SISTEMA, não do acervo.
+    formato_identico: Optional[bool] = None
     tempo_reexecucao_ms: int
 
 
@@ -150,8 +175,14 @@ def _calcular_sha256(texto: str) -> str:
 
 
 def calcular_selo(dossie: DossieConsulta) -> str:
-    """SHA-256 de todos os campos do dossiê, exceto o próprio selo."""
+    """SHA-256 de todos os campos do dossiê, exceto o próprio selo (e os posteriores ausentes)."""
     corpo = dossie.model_dump(exclude={"dossie_sha256"})
+    for campo in _CAMPOS_POSTERIORES:
+        if corpo.get(campo) is None:
+            corpo.pop(campo, None)
+    for campo in _PARAMETROS_POSTERIORES:
+        if corpo["parametros"].get(campo) is None:
+            corpo["parametros"].pop(campo, None)
     return _calcular_sha256(
         json.dumps(corpo, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     )
@@ -442,6 +473,32 @@ def _nome_fonte(filename: str, page) -> str:
     return f"{filename} (p. {page})"
 
 
+_MARCA_CALCULO = "CONTEXTO — RESULTADO DO PROCESSAMENTO PANDAS (PLANILHA):\n"
+
+
+def _resultado_calculo_do_prompt(system_prompt: str) -> str:
+    """O resultado do Pandas como entrou no prompt HYBRID (o dossiê guarda o prompt inteiro)."""
+    i = (system_prompt or "").rfind(_MARCA_CALCULO)
+    return system_prompt[i + len(_MARCA_CALCULO):] if i >= 0 else ""
+
+
+def _contexto_do_dossie(dossie: DossieConsulta):
+    """Os trechos que a consulta original entregou ao modelo, para conferir as citações refeitas."""
+    from ai_engine.parecer import TrechoContexto
+    from ai_engine.prompts import ARQUIVO_CALCULO
+
+    contexto = [
+        TrechoContexto(arquivo=d.filename, conteudo=d.content,
+                       pagina_inicial=d.pagina_inicial, pagina_final=d.pagina_final)
+        for d in dossie.documentos_consultados
+    ]
+    if dossie.destination == "HYBRID":
+        calculo = _resultado_calculo_do_prompt(dossie.system_prompt)
+        if calculo:
+            contexto.append(TrechoContexto(arquivo=ARQUIVO_CALCULO, conteudo=calculo))
+    return contexto
+
+
 def reexecutar_consulta(
     query_id: str,
     modo: Literal["mesmo_contexto", "acervo_atual"] = "mesmo_contexto",
@@ -451,13 +508,15 @@ def reexecutar_consulta(
     Reexecuta uma consulta registrada e afere determinismo e divergências.
 
     - `mesmo_contexto`: reenvia ao modelo o prompt de sistema EXATO gravado no
-      dossiê (mesmo contexto, mesmo resultado do Pandas no HYBRID). Atesta o
-      determinismo do modelo. Consulta que não chamou o modelo de síntese
-      (TABULAR, abstenção por falta de documentos) não tem o que reenviar:
-      levanta `ReexecucaoImpossivel`.
-    - `acervo_atual`: refaz a busca no acervo de hoje e reconstrói o prompt;
+      dossiê (mesmo contexto, mesmo resultado do Pandas no HYBRID), no MESMO
+      formato de saída (o esquema gravado; markdown livre nos dossiês
+      anteriores à Etapa 3). Atesta o determinismo do modelo. Consulta que não
+      chamou o modelo de síntese (TABULAR, abstenção por falta de documentos)
+      não tem o que reenviar: levanta `ReexecucaoImpossivel`.
+    - `acervo_atual`: refaz a busca no acervo de hoje com o pipeline de HOJE
+      (limiar de relevância, orçamento contado, saída estruturada);
       `prompt_identico`/`fontes_alteradas` dizem se o acervo mudou a base da
-      resposta.
+      resposta e `formato_identico` diz se o próprio sistema mudou.
     - TABULAR: o "contexto" são as planilhas carregadas; os dois modos reexecutam
       o agente Pandas e comparam a resposta.
 
@@ -467,15 +526,15 @@ def reexecutar_consulta(
     # de montagem da conversa só existem lá.
     from api.models import ChatMessage
     from api.routes import (
-        RESPOSTA_SEM_DOCUMENTOS,
         _aviso_corte,
         _foi_cortada,
-        _fontes_dos_documentos,
         _mensagens,
-        montar_contexto,
+        montar_prompt_sintese,
+        parecer_de_abstencao,
+        parecer_de_auditoria_vazia,
     )
     from ai_engine.llm_client import get_llm
-    from ai_engine.prompts import get_hybrid_system_prompt, get_semantic_system_prompt
+    from ai_engine.parecer import SCHEMA_PARECER, sintetizar
     from data_processing.pandas_calc import run_tabular_query
 
     dossie = obter_dossie(query_id)
@@ -488,36 +547,56 @@ def reexecutar_consulta(
         )
 
     historico_objs = [
-        ChatMessage(role=h.get("role", "user"), content=h.get("content", ""))
+        ChatMessage(role="ai" if h.get("role") == "ai" else "user", content=h.get("content", ""))
         for h in dossie.historico
     ]
     fontes_originais = [
         _nome_fonte(d.filename, d.page) for d in dossie.documentos_consultados
     ]
     prompt_orig = dossie.parametros.system_prompt_sha256
+    formato_orig = dossie.parametros.formato_saida
+    refs_orig = list((dossie.parecer_estruturado or {}).get("referencias_nao_evidenciadas") or [])
+    # REC-9: o mesmo recorte da consulta original (None = índice inteiro, dossiê anterior).
+    escopo = None if dossie.escopo is None else set(dossie.escopo)
 
-    def _invocar(system_prompt: str) -> str:
+    def _modelo():
         nonlocal llm
         if llm is None:
             llm = get_llm(temperature=dossie.parametros.temperature)
+        return llm
+
+    def _texto(res) -> str:
+        conteudo = res.content if hasattr(res, "content") else str(res)
+        return conteudo if isinstance(conteudo, str) else str(conteudo)
+
+    def _invocar_livre(system_prompt: str) -> str:
+        """Dossiê anterior à Etapa 3: o modelo respondia em markdown livre."""
         # O que estiver no cache de prompt do Ollama muda a redação mesmo com
         # temperatura 0 e prompt idêntico (13/10: o mesmo prompt logo depois dele
         # mesmo; 04/11: os 3 tokens do template reaproveitados da chamada
         # anterior). A consulta original também isola a síntese (ver
         # `routes.py`), então as duas são calculadas do mesmo estado: do zero.
         isolar_sintese()
-        res = llm.invoke(_mensagens(system_prompt, dossie.pergunta_original, historico_objs))
-        texto = (res.content if hasattr(res, "content") else str(res)).strip()
-        return texto + (_aviso_corte() if _foi_cortada(res) else "")
+        res = _modelo().invoke(_mensagens(system_prompt, dossie.pergunta_original, historico_objs))
+        return _texto(res).strip() + (_aviso_corte() if _foi_cortada(res) else "")
+
+    def _invocar_estruturado(system_prompt: str, contexto, refs, formato) -> str:
+        isolar_sintese()  # idem
+        res = sintetizar(
+            _modelo(), _mensagens(system_prompt, dossie.pergunta_original, historico_objs),
+            contexto, refs, _aviso_corte(), formato=formato, pergunta=dossie.pergunta_original,
+        )
+        return res.markdown
 
     inicio_t = time.perf_counter()
     fontes_reexecutadas: List[str] = []
     fontes_alteradas: Optional[bool] = None
     prompt_novo: Optional[str] = None
     prompt_identico: Optional[bool] = None
+    formato_identico: Optional[bool] = None
 
     if dossie.destination == "TABULAR":
-        resposta_reexecutada = run_tabular_query(dossie.pergunta_original, historico_objs)["answer"]
+        resposta_reexecutada = run_tabular_query(dossie.pergunta_original, historico_objs, escopo)["answer"]
 
     elif modo == "mesmo_contexto":
         if not dossie.system_prompt:
@@ -529,33 +608,51 @@ def reexecutar_consulta(
         fontes_reexecutadas = list(fontes_originais)
         prompt_novo = _calcular_sha256(dossie.system_prompt)
         prompt_identico = prompt_novo == prompt_orig
-        resposta_reexecutada = _invocar(dossie.system_prompt)
-
-    else:  # acervo_atual
-        from data_processing.vector_ops import retrieve_relevant_documents
-
-        query_busca = dossie.pergunta_condensada or dossie.pergunta_original
-        docs = retrieve_relevant_documents(query_busca, filter_query=dossie.pergunta_original)
-        sources = _fontes_dos_documentos(docs)
-        context_str, usadas = montar_contexto(docs, sources)
-        fontes_reexecutadas = [_nome_fonte(s.filename, s.page) for s in usadas]
-        fontes_alteradas = set(fontes_originais) != set(fontes_reexecutadas)
-
-        if not docs and dossie.destination == "SEMANTIC":
-            resposta_reexecutada = RESPOSTA_SEM_DOCUMENTOS
+        formato_identico = True
+        if formato_orig:
+            resposta_reexecutada = _invocar_estruturado(
+                dossie.system_prompt, _contexto_do_dossie(dossie), refs_orig, formato_orig,
+            )
         else:
+            resposta_reexecutada = _invocar_livre(dossie.system_prompt)
+
+    else:  # acervo_atual: o pipeline de hoje sobre o acervo de hoje
+        from data_processing.vector_ops import recuperar_documentos
+
+        # Registro do pipeline estruturado = tem parecer estruturado (inclusive a
+        # abstenção emitida pelo sistema, que não chamou o modelo e por isso não
+        # tem esquema gravado); se o modelo foi chamado, o esquema tem de ser o de hoje.
+        formato_identico = dossie.parecer_estruturado is not None and (
+            formato_orig is None or formato_orig == SCHEMA_PARECER
+        )
+        query_busca = dossie.pergunta_condensada or dossie.pergunta_original
+        rec = None if escopo is not None and not escopo else recuperar_documentos(
+            query_busca, filter_query=dossie.pergunta_original, escopo=escopo,
+        )
+
+        if rec is None:
+            # Auditoria sem documentos (REC-9): a consulta original nem buscou.
+            resposta_reexecutada, _ = parecer_de_auditoria_vazia(dossie.pergunta_original)
+            fontes_alteradas = bool(fontes_originais)
+            prompt_identico = not prompt_orig
+        elif rec.abstencao and dossie.destination == "SEMANTIC":
+            resposta_reexecutada, _ = parecer_de_abstencao(dossie.pergunta_original)
+            fontes_alteradas = bool(fontes_originais)
+            prompt_identico = not prompt_orig
+        else:
+            resultado_pandas = None
             if dossie.destination == "HYBRID":
-                resultado_pandas = run_tabular_query(dossie.pergunta_original, historico_objs)["answer"]
-                novo_prompt = get_hybrid_system_prompt(
-                    context_str, resultado_pandas, pergunta=dossie.pergunta_original
-                )
-            else:
-                novo_prompt = get_semantic_system_prompt(
-                    context_str, pergunta=dossie.pergunta_original
-                )
-            prompt_novo = _calcular_sha256(novo_prompt)
+                resultado_pandas = run_tabular_query(dossie.pergunta_original, historico_objs, escopo)["answer"]
+            prompt = montar_prompt_sintese(
+                dossie.destination, dossie.pergunta_original, historico_objs, rec.docs, resultado_pandas,
+            )
+            fontes_reexecutadas = [_nome_fonte(s.filename, s.page) for s in prompt.sources]
+            fontes_alteradas = set(fontes_originais) != set(fontes_reexecutadas)
+            prompt_novo = _calcular_sha256(prompt.system_content)
             prompt_identico = prompt_novo == prompt_orig
-            resposta_reexecutada = _invocar(novo_prompt)
+            resposta_reexecutada = _invocar_estruturado(
+                prompt.system_content, prompt.contexto, prompt.refs, SCHEMA_PARECER,
+            )
 
     duracao_ms = int((time.perf_counter() - inicio_t) * 1000)
 
@@ -587,5 +684,6 @@ def reexecutar_consulta(
         prompt_sha256_original=prompt_orig,
         prompt_sha256_reexecutado=prompt_novo,
         prompt_identico=prompt_identico,
+        formato_identico=formato_identico,
         tempo_reexecucao_ms=duracao_ms,
     )

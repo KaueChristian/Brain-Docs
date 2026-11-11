@@ -30,6 +30,8 @@ de concluir, como pede o docs/VALIDATION_PROTOCOL.md.
 Uso (a partir de backend/):
     python -m tools.comparar_modelos qwen2.5:7b llama3.1 --repeticoes 3
     python -m tools.comparar_modelos --resumo        # só relê os resultados
+    # REC-9: medir como uma auditoria que importou só o corpus de teste
+    python -m tools.comparar_modelos qwen2.5:7b --escopo "CONTRATO_045_2024.pdf,EDITAL_PREGAO_12_2024.pdf,RESOLUCAO_CFC_1203_2009.pdf"
 
 Resultados em data/cache/comparacao_modelos/<modelo>.jsonl. Com o Ollama
 atendendo uma consulta por vez, não use o app durante a medição.
@@ -141,12 +143,14 @@ def pagina_citada(item, resultado):
 # ---------------------------------------------------------------- execução
 
 
-async def _consultar(routes, ChatRequest, capturado, pergunta):
+async def _consultar(routes, ChatRequest, capturado, pergunta, escopo=None):
     capturado.clear()
-    req = ChatRequest(question=pergunta, history=[{"role": "user", "content": pergunta}])
+    # `escopo` (REC-9): os documentos da "auditoria" medida; None = o índice inteiro.
+    req = ChatRequest(question=pergunta, history=[{"role": "user", "content": pergunta}], documentos=escopo)
     resp = routes.chat_stream(req)
     t0 = time.perf_counter()
     etapas, rota, texto, primeiro, erro, buffer = [], None, "", None, None, ""
+    final, parecer, fontes = None, None, []
     async for bloco in resp.body_iterator:
         buffer += bloco if isinstance(bloco, str) else bloco.decode()
         partes = buffer.split("\n\n")
@@ -162,6 +166,9 @@ async def _consultar(routes, ChatRequest, capturado, pergunta):
             elif ev["type"] == "token":
                 primeiro = agora if primeiro is None else primeiro
                 texto += ev.get("text", "")
+            elif ev["type"] == "done":
+                # Etapa 3: os `token` são o rascunho; o parecer que vale vem no `done`.
+                final, parecer, fontes = ev.get("answer"), ev.get("parecer"), ev.get("sources") or []
             elif ev["type"] == "error":
                 erro = ev.get("detail")
     meta = capturado.get("meta", {})
@@ -172,11 +179,34 @@ async def _consultar(routes, ChatRequest, capturado, pergunta):
         "t_primeiro_token": round(primeiro, 1) if primeiro else None,
         "tokens_prompt": meta.get("prompt_eval_count"), "tokens_gerados": n,
         "tok_s": round(n / (dur / 1e9), 1) if n and dur else None,
-        "resposta": texto.strip(),
+        "resposta": (final or texto).strip(),
+        "rascunho": texto.strip() if final else None,
+        "fontes": [f"{f.get('filename')} p.{f.get('page')}" for f in fontes],
+        **_resumo_parecer(parecer),
     }
 
 
-async def _executar(modelo, repeticoes):
+def _resumo_parecer(parecer):
+    """Estado da evidência e o que a conferência das citações apurou (Etapa 3, PRM-2/PRM-3)."""
+    if not parecer:
+        return {"estado": None, "estado_declarado": None, "citacoes": None, "ajustes": None}
+    situacoes = [e["verificacao"]["situacao"] for e in parecer.get("base_normativa", [])]
+    situacoes += [d["verificacao"]["situacao"] for d in parecer.get("desvios_materiais", [])
+                  if d["verificacao"]["situacao"] != "sem_trecho"]
+    return {
+        "estado": parecer.get("estado"),
+        "estado_declarado": parecer.get("estado_declarado"),
+        "origem": parecer.get("origem"),
+        "citacoes": {s: situacoes.count(s) for s in ("conferido", "local_corrigido", "nao_localizado")},
+        "ajustes": parecer.get("ajustes"),
+        # Desvios que o MODELO registrou (os do sistema são citação inexistente
+        # detectada na pergunta). Medida da Etapa 3: com a ordem errada do
+        # esquema, o modelo passou a inventar desvios em pergunta respondida.
+        "desvios_do_modelo": sum(1 for d in parecer.get("desvios_materiais", []) if d.get("origem") == "modelo"),
+    }
+
+
+async def _executar(modelo, repeticoes, escopo=None):
     from langchain_ollama import ChatOllama
 
     # Só observa as métricas que o Ollama devolve no último pedaço da geração.
@@ -203,15 +233,15 @@ async def _executar(modelo, repeticoes):
     arquivo = os.path.join(SAIDA, f"{modelo.replace(':', '_')}.jsonl")
 
     print(f"[{modelo}] aquecendo (carrega o modelo, não entra na conta)...", flush=True)
-    aquecimento = await _consultar(routes, ChatRequest, capturado, "Qual é o objeto do contrato 045/2024?")
+    aquecimento = await _consultar(routes, ChatRequest, capturado, "Qual é o objeto do contrato 045/2024?", escopo)
     with open(arquivo, "w", encoding="utf-8") as f:
         f.write(json.dumps({"tipo": "ambiente", "modelo": modelo, "ollama_ps": ollama_ps(),
                             "num_ctx": settings.OLLAMA_NUM_CTX, "num_predict": settings.OLLAMA_NUM_PREDICT,
-                            "aquecimento_s": aquecimento["t_total"]}, ensure_ascii=False) + "\n")
+                            "escopo": escopo, "aquecimento_s": aquecimento["t_total"]}, ensure_ascii=False) + "\n")
 
     for rep in range(1, repeticoes + 1):
         for item in GABARITO:
-            r = await _consultar(routes, ChatRequest, capturado, item["q"])
+            r = await _consultar(routes, ChatRequest, capturado, item["q"], escopo)
             nota = corrigir(item, r["resposta"])
             registro = {"tipo": "resultado", "modelo": modelo, "rep": rep, "id": item["id"],
                         "pergunta": item["q"], "pagina_citada": pagina_citada(item, r), **nota, **r}
@@ -252,6 +282,21 @@ def resumir():
         print(f"  página da evidência: certa {paginas.count('certa')}, errada {paginas.count('errada')},"
               f" sem citação {paginas.count('sem')}   4 seções: {sum(r['secoes'] == 4 for r in res)}/{len(res)}"
               f"   rota TABULAR: {sum(r['rota'] == 'TABULAR' for r in res)}")
+        com_parecer = [r for r in res if r.get("citacoes") is not None]
+        if com_parecer:
+            soma = {k: sum(r["citacoes"][k] for r in com_parecer) for k in ("conferido", "local_corrigido", "nao_localizado")}
+            estados = defaultdict(int)
+            for r in com_parecer:
+                estados[r["estado"]] += 1
+            com_desvio = defaultdict(int)
+            for r in com_parecer:
+                if r.get("desvios_do_modelo"):
+                    com_desvio[r["id"]] += 1
+            print(f"  respostas com desvio registrado pelo modelo: {sum(com_desvio.values())}/{len(com_parecer)} "
+                  f"{dict(com_desvio)}")
+            print(f"  citações conferidas pelo sistema: {soma['conferido']} no lugar declarado, "
+                  f"{soma['local_corrigido']} com referência corrigida, {soma['nao_localizado']} não localizadas;"
+                  f"  estados: {dict(estados)}")
         print(f"  tempo (mediana): {_mediana([r['t_total'] for r in res])}s total,"
               f" {_mediana([r['t_primeiro_token'] for r in res])}s até o 1º token,"
               f" {_mediana([r['tok_s'] for r in res])} tok/s")
@@ -265,11 +310,14 @@ def main():
     ap.add_argument("modelos", nargs="*", help="modelos do Ollama a comparar, ex.: qwen2.5:7b llama3.1")
     ap.add_argument("--repeticoes", type=int, default=3)
     ap.add_argument("--resumo", action="store_true", help="só imprime o resumo dos resultados gravados")
+    ap.add_argument("--escopo", help="documentos da auditoria medida, separados por vírgula (REC-9); "
+                                     "sem a opção, a busca usa o índice inteiro")
     ap.add_argument("--executar", help=argparse.SUPPRESS)  # uso interno: um subprocesso por modelo
     args = ap.parse_args()
+    escopo = [n.strip() for n in args.escopo.split(",") if n.strip()] if args.escopo is not None else None
 
     if args.executar:
-        asyncio.run(_executar(args.executar, args.repeticoes))
+        asyncio.run(_executar(args.executar, args.repeticoes, escopo))
         return
 
     exe = _ollama()
@@ -280,7 +328,8 @@ def main():
                 subprocess.run([exe, "stop", outro], capture_output=True)
         env = {**os.environ, "OLLAMA_LLM_MODEL": modelo, "PYTHONIOENCODING": "utf-8"}
         subprocess.run([sys.executable, "-m", "tools.comparar_modelos", "--executar", modelo,
-                        "--repeticoes", str(args.repeticoes)],
+                        "--repeticoes", str(args.repeticoes)]
+                       + (["--escopo", args.escopo] if args.escopo is not None else []),
                        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), env=env, check=False)
     resumir()
 

@@ -1,9 +1,21 @@
-import { Children, isValidElement, type ReactNode } from "react";
+import {
+  Children,
+  createContext,
+  isValidElement,
+  memo,
+  useContext,
+  useEffect,
+  useRef,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { ArrowUpRight } from "lucide-react";
 import { cn } from "cn";
 import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { temDestaque, type Marcacao } from "@/features/visualizador/marcacoes";
 
 /**
  * O parecer chega em markdown, com as 4 seções que o prompt fiduciário exige
@@ -15,6 +27,26 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 
 /** Marcador que a bolha de streaming injeta para posicionar o cursor no texto. */
 export const CARET_SENTINEL = "⁣caret⁣";
+
+/**
+ * O que liga os itens citados do parecer ao leitor de documentos (Etapa 4).
+ * Com isto, o selo "trecho conferido no documento" de cada item vira o atalho
+ * que abre o PDF na página, com o trecho destacado.
+ */
+export interface Citacoes {
+  /** A marcação de cada item citado, pela linha dele no markdown. */
+  porLinha: Map<number, Marcacao>;
+  /** A marcação em foco no leitor, se for deste parecer. */
+  ativa?: string;
+  /** Muda quando a conversa deve trazer para a vista o item da marcação em foco. */
+  rolarNoPedido?: number;
+  abrir: (marcacao: Marcacao) => void;
+}
+
+const CitacoesContext = createContext<Citacoes | undefined>(undefined);
+
+/** A marcação do item de lista em que o texto está (para o selo saber o que abrir). */
+const MarcacaoDoItem = createContext<Marcacao | undefined>(undefined);
 
 interface Secao {
   explicacao: string;
@@ -49,6 +81,30 @@ const ESTADOS: Record<string, string> = {
     "Dedução construída a partir dos trechos recuperados. Não é citação direta — a resposta aponta a lacuna que a torna imprecisa.",
   abstenção:
     "Nenhum trecho do acervo sustenta uma resposta. O sistema se recusa a responder em vez de inventar.",
+};
+
+/**
+ * Etapa 3 (PRM-3): o que o backend apurou sobre cada trecho citado, ao conferi-lo
+ * contra os documentos que o modelo leu. `achado`: merece a atenção do auditor.
+ */
+const VERIFICACOES: Record<string, { explicacao: string; achado?: boolean }> = {
+  "trecho conferido no documento": {
+    explicacao:
+      "O sistema achou este trecho, palavra por palavra, no documento e na página indicados. O texto mostrado é o do documento, não a cópia do modelo.",
+  },
+  "trecho conferido no documento; referência corrigida": {
+    explicacao:
+      "O trecho existe no documento, mas em outra página (ou outro arquivo) do que o modelo indicou. A referência mostrada já é a verdadeira.",
+  },
+  "trecho não localizado no documento": {
+    explicacao:
+      "O sistema não achou este trecho em nenhum documento que o modelo leu nesta consulta. Pode ser paráfrase ou invenção: confira na fonte antes de usar.",
+    achado: true,
+  },
+  "trecho não localizado; conferir": {
+    explicacao: "Nenhum trecho deste local foi achado literalmente nos documentos lidos. Confira na fonte.",
+    achado: true,
+  },
 };
 
 const normalizar = (texto: string) => texto.trim().toLowerCase().replace(/[:.]$/, "");
@@ -87,9 +143,110 @@ const Explicacao = ({
   </Tooltip>
 );
 
+/**
+ * O selo do que o backend apurou sobre um trecho citado. Num item que tem
+ * marcação (Etapa 4) ele é também o atalho: abre o documento na página, com o
+ * trecho destacado — é o "verificável em um clique" da rastreabilidade visual.
+ * É um `<span>` com papel de botão, e não um `<button>`: o selo é texto corrido
+ * e precisa quebrar de linha junto com ele na coluna estreita.
+ */
+const SeloVerificacao = ({ texto, explicacao, achado }: { texto: string; explicacao: string; achado?: boolean }) => {
+  const citacoes = useContext(CitacoesContext);
+  const marcacao = useContext(MarcacaoDoItem);
+
+  const forma = cn(
+    "rounded-sm px-1 py-px font-mono text-[0.7em] tracking-[0.04em] underline underline-offset-2 [box-decoration-break:clone]",
+    achado ? "bg-achado/10 text-achado decoration-achado/50" : "bg-primary/[0.07] text-primary decoration-primary/40",
+  );
+
+  if (!citacoes || !marcacao) {
+    return (
+      <Explicacao content={explicacao}>
+        <span className={cn(forma, "decoration-dotted")}>{texto}</span>
+      </Explicacao>
+    );
+  }
+
+  const emFoco = citacoes.ativa === marcacao.id;
+  const abrir = () => citacoes.abrir(marcacao);
+  const aoTeclar = (e: KeyboardEvent) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      abrir();
+    }
+  };
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        delay={500}
+        render={
+          <span
+            role="button"
+            tabIndex={0}
+            aria-pressed={emFoco}
+            data-atalho-citacao={marcacao.id}
+            onClick={abrir}
+            onKeyDown={aoTeclar}
+            className={cn(
+              forma,
+              "cursor-pointer outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/40",
+              achado ? "hover:bg-achado/20" : "hover:bg-primary/15",
+              emFoco && (achado ? "bg-achado/25" : "bg-primary/20"),
+            )}
+          />
+        }
+      >
+        {texto}
+        <ArrowUpRight aria-hidden className="ml-0.5 inline size-[1.1em] -translate-y-px" />
+      </TooltipTrigger>
+      <TooltipContent className="max-w-80 text-[13px] leading-snug">
+        {explicacao}{" "}
+        {temDestaque(marcacao)
+          ? "Clique para ver o trecho destacado no documento."
+          : marcacao.pagina
+            ? "Clique para abrir a página que o modelo indicou."
+            : "Clique para abrir o documento."}
+      </TooltipContent>
+    </Tooltip>
+  );
+};
+
+/**
+ * Item de lista do parecer. Quando o item é uma citação com marcação, ele a
+ * entrega ao selo (que vira atalho) e se mostra em foco enquanto o leitor está
+ * naquele trecho — a régua à esquerda pega a cor da marca. Se o foco veio de
+ * fora da conversa (as setas do leitor) ou de um clique que abriu o leitor e
+ * estreitou a coluna, o item volta para a vista depois que o painel assenta.
+ */
+const ItemDeLista = ({ linha, children }: { linha?: number; children?: ReactNode }) => {
+  const citacoes = useContext(CitacoesContext);
+  const marcacao = linha === undefined ? undefined : citacoes?.porLinha.get(linha);
+  const emFoco = !!marcacao && citacoes?.ativa === marcacao.id;
+  const rolarNoPedido = emFoco ? citacoes?.rolarNoPedido : undefined;
+  const ref = useRef<HTMLLIElement>(null);
+
+  useEffect(() => {
+    if (rolarNoPedido === undefined) return;
+    const espera = window.setTimeout(
+      () => ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }),
+      340,
+    );
+    return () => window.clearTimeout(espera);
+  }, [rolarNoPedido]);
+
+  return (
+    <li ref={ref} data-citacao={marcacao?.secao} data-em-foco={emFoco || undefined}>
+      <MarcacaoDoItem.Provider value={marcacao}>{realcarTermos(children)}</MarcacaoDoItem.Provider>
+    </li>
+  );
+};
+
 const RE_REALCE = new RegExp(
   `(${CARET_SENTINEL})` +
     "|(EVID[ÊE]NCIA DIRETA|APROXIMA[ÇC][ÃA]O FUNDAMENTADA|ABSTEN[ÇC][ÃA]O)" +
+    "|(trecho conferido no documento; referência corrigida|trecho conferido no documento" +
+    "|trecho não localizado no documento|trecho não localizado; conferir)" +
     "|([\\w\\-.]+\\.(?:pdf|txt|csv|json))" +
     "|(P[áa]ginas?:?\\s*\\d+(?:\\s*[-–]\\s*\\d+)?)",
   "gi",
@@ -106,6 +263,11 @@ const realcarTermos = (node: ReactNode): ReactNode =>
       const partes = filho.split(RE_REALCE).filter((p) => p !== undefined && p !== "");
       return partes.map((parte, i) => {
         if (parte === CARET_SENTINEL) return <Caret key={i} />;
+
+        const verificacao = VERIFICACOES[parte.trim().toLowerCase()];
+        if (verificacao) {
+          return <SeloVerificacao key={i} texto={parte} explicacao={verificacao.explicacao} achado={verificacao.achado} />;
+        }
 
         const estado = ESTADOS[normalizar(parte)];
         if (estado) {
@@ -206,7 +368,14 @@ const COMPONENTES: Components = {
   // numerada já tem o número como marcador e dispensa o fio. O estilo fica
   // no elemento pai porque o `li` não sabe em qual lista está.
   ul: ({ children }) => (
-    <ul className="my-3 flex flex-col gap-2 [&>li]:border-l-2 [&>li]:border-border [&>li]:pl-3.5">
+    <ul
+      className={cn(
+        "my-3 flex flex-col gap-2 [&>li]:border-l-2 [&>li]:border-border [&>li]:pl-3.5",
+        // A citação que o leitor de documentos está mostrando: a régua pega a cor da marca.
+        "[&>li]:transition-[border-color] [&>li]:duration-300 [&>li[data-em-foco]]:border-primary",
+        "[&>li[data-em-foco][data-citacao=desvio]]:border-achado",
+      )}
+    >
       {children}
     </ul>
   ),
@@ -215,7 +384,7 @@ const COMPONENTES: Components = {
       {children}
     </ol>
   ),
-  li: ({ children }) => <li>{realcarTermos(children)}</li>,
+  li: ({ children, node }) => <ItemDeLista linha={node?.position?.start.line}>{children}</ItemDeLista>,
   strong: ({ children }) => <strong className="font-semibold">{realcarTermos(children)}</strong>,
   em: ({ children }) => <em className="italic">{realcarTermos(children)}</em>,
   code: ({ children }) => {
@@ -256,11 +425,29 @@ const PLUGINS = [remarkGfm];
 /**
  * O parecer em serif de leitura (Lora): é texto para ser lido com atenção, não
  * interface. Etiquetas, arquivos e páginas ficam em mono.
+ *
+ * `citacoes` (só no parecer final e conferido) liga os itens citados ao leitor
+ * de documentos. Vai por contexto, e não por `components`, porque o mapa de
+ * componentes precisa ser o mesmo objeto em todo render (ver `COMPONENTES`).
+ *
+ * `memo`: abrir ou trocar o trecho no leitor renderiza a conversa de novo, e o
+ * `react-markdown` analisaria o texto de TODOS os pareceres a cada clique. Com
+ * `citacoes` memorizado por parecer, só o que mudou de foco é refeito.
  */
-export const AnswerMarkdown = ({ content }: { content: string }) => (
-  <div className="text-base leading-[1.6] text-pretty text-foreground [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
-    <Markdown remarkPlugins={PLUGINS} components={COMPONENTES}>
-      {content}
-    </Markdown>
-  </div>
-);
+export const AnswerMarkdown = memo(function AnswerMarkdown({
+  content,
+  citacoes,
+}: {
+  content: string;
+  citacoes?: Citacoes;
+}) {
+  return (
+    <div className="text-base leading-[1.6] text-pretty text-foreground [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+      <CitacoesContext.Provider value={citacoes}>
+        <Markdown remarkPlugins={PLUGINS} components={COMPONENTES}>
+          {content}
+        </Markdown>
+      </CitacoesContext.Provider>
+    </div>
+  );
+});

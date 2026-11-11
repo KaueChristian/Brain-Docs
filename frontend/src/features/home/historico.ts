@@ -28,10 +28,12 @@ export const marcarFonteRemovida = (contents: AuditMessage[], arquivo: string): 
  * Sai o parecer e a pergunta que o originou (mantém a alternância
  * pergunta/resposta que a condensação da pergunta espera).
  *
- * `aviso` é nota local da tela e nunca é enviado.
+ * `aviso` e `error` são notas da tela, não conversa, e nunca são enviados. O
+ * `error` ia como se fosse uma pergunta do usuário ("O backend não respondeu
+ * em ..."), e o modelo o recebia como tal (CTX-2, Etapa 3).
  */
 export const historicoParaBackend = (contents: AuditMessage[]): { role: string; content: string }[] => {
-  const uteis = contents.filter((m) => m.role !== "aviso");
+  const uteis = contents.filter((m) => m.role === "user" || m.role === "ai");
   const descartar = new Set<number>();
 
   uteis.forEach((m, i) => {

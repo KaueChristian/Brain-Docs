@@ -1,5 +1,5 @@
 import { useAuditsResumed } from "@/context/AuditsResumedContext";
-import { useOpenDoc } from "@/context/OpenFileContext";
+import { useVisualizador } from "@/context/visualizadorContext";
 import {
   AlertCircle,
   File,
@@ -19,7 +19,6 @@ import { cn } from "cn";
 import { NewAuditDialog } from "./home/NewAuditDialog";
 import { Button } from "@/components/ui/button";
 import { Marca } from "@/components/Marca";
-import { useLoadedDocs } from "@/context/LoadedDocsContext";
 import { useCurrentAudit } from "@/context/CurrentAuditContext";
 import { useSidebar } from "@/context/SidebarContext";
 import { useUsuario } from "@/hooks/useUsuario";
@@ -28,6 +27,7 @@ import type { AuditDoc } from "@/types/audit";
 import { apiService } from "@/services/apiService";
 import { esquecerDocumentoNasAuditorias } from "@/services/documentService";
 import { marcarFonteRemovida } from "./home/historico";
+import { ehPdf } from "./visualizador/marcacoes";
 import { DocumentoImportado } from "./DocumentoImportado";
 import { ImportacaoEmCurso } from "./ImportacaoEmCurso";
 import { mensagemDeFalha, useImportacao } from "./useImportacao";
@@ -37,11 +37,9 @@ export const SideBar = () => {
   const { aberta, alternar } = useSidebar();
   const { currentAudit, setCurrentAudit } = useCurrentAudit();
   const { auditsResumed, setAuditsResumed } = useAuditsResumed();
-  const { loadedDocs, setLoadedDocs } = useLoadedDocs();
   const usuario = useUsuario();
   const { tema, alternar: alternarTema } = useTema();
-
-  const { setOpenDoc } = useOpenDoc();
+  const { estado: visualizador, abrirDocumento, esquecerDocumento } = useVisualizador();
 
   const [removendo, setRemovendo] = useState<string>();
 
@@ -69,8 +67,7 @@ export const SideBar = () => {
         return dela ? { ...a, docs: dela.docs } : a;
       }),
     );
-    setLoadedDocs((docs) => docs.filter((d) => d.name !== nome));
-    setOpenDoc((aberto) => (aberto?.name === nome ? undefined : aberto));
+    esquecerDocumento(nome);
   };
 
   const { fila, erros, importar, cancelar, registrarErro, limparErros } = useImportacao({ aplicarRemocao });
@@ -203,12 +200,15 @@ export const SideBar = () => {
 
         {currentAudit && (
           <section
-            aria-label="Documentos importados"
+            aria-label="Acervo da auditoria"
             className="flex max-h-[46%] min-h-0 shrink-0 flex-col border-t border-sidebar-border px-6 pt-5 pb-[18px]"
           >
             <div className="flex shrink-0 items-center justify-between">
+              {/* REC-9: a consulta usa só estes documentos — o rótulo das capturas de
+                  referência voltou a ser verdadeiro (era "Importados aqui", porque a
+                  busca consultava o índice de todas as auditorias). */}
               <h2 className="rotulo tracking-[0.19em] text-muted-foreground">
-                Importados aqui
+                Acervo da auditoria
                 <span className="ml-2 tracking-[0.12em]">
                   {String(currentAudit.docs.length).padStart(2, "0")}
                 </span>
@@ -256,13 +256,9 @@ export const SideBar = () => {
                     icone={<IconeArquivo nome={d.name} />}
                     rotulo={d.paginas ? `${d.paginas} p` : extensao(d.name)}
                     removendo={removendo === d.name}
-                    onAbrir={() => {
-                      if (!loadedDocs?.includes(d)) {
-                        setLoadedDocs(loadedDocs ? [...loadedDocs, d] : [d]);
-                      }
-                      setOpenDoc(d);
-                      // TO-DO: abrir no visualizador (Etapa 4)
-                    }}
+                    aberto={visualizador?.arquivo === d.name}
+                    // O leitor só abre PDF: os demais tipos não têm página para mostrar.
+                    onAbrir={ehPdf(d.name) ? () => abrirDocumento(d.name) : undefined}
                     onRemover={() => removerDocumento(d)}
                   />
                 </li>
@@ -281,8 +277,8 @@ export const SideBar = () => {
 
             <p className="mt-2.5 shrink-0 font-mono text-[10px] leading-[1.45] text-muted-foreground">
               {currentAudit.docs.length === 0 && filaAqui.length === 0
-                ? "PDF e TXT entram na busca documental; CSV e JSON, no cálculo sobre dados. Dá para escolher vários arquivos de uma vez. A busca consulta todo o acervo indexado, não só o que foi importado aqui."
-                : "Os arquivos são indexados um por vez, e a ingestão pode levar de segundos a minutos conforme o tamanho e o tipo."}
+                ? "As perguntas desta auditoria consultam só os documentos importados aqui. PDF e TXT entram na busca documental; CSV e JSON, no cálculo sobre dados. Dá para escolher vários arquivos de uma vez."
+                : "As perguntas desta auditoria consultam só estes documentos. Os arquivos são indexados um por vez, e a ingestão pode levar de segundos a minutos conforme o tamanho e o tipo."}
             </p>
           </section>
         )}

@@ -259,12 +259,21 @@ export const temposPorEtapa = (dossie: Dossie) =>
  *  - `igual`: leu o mesmo texto e chegou ao mesmo parecer;
  *  - `acervo_mudou`: o texto entregue ao modelo mudou (`prompt_identico: false`);
  *  - `parecer_mudou`: o texto lido é o mesmo, mas o parecer saiu diferente —
- *    é o modelo, não o acervo (e na rota tabular, o agente Pandas).
+ *    é o modelo, não o acervo (e na rota tabular, o agente Pandas);
+ *  - `sistema_mudou`: o registro é anterior à Etapa 3 (parecer em texto livre)
+ *    e foi refeito pelo sistema de hoje (parecer estruturado e conferido,
+ *    `formato_identico: false`). Chamar isso de "o acervo mudou" seria falso.
  */
-export type DesfechoVerificacao = "igual" | "acervo_mudou" | "parecer_mudou";
+export type DesfechoVerificacao = "igual" | "acervo_mudou" | "parecer_mudou" | "sistema_mudou";
 
 export const desfechoDa = (r: RelatorioDeterminismo): DesfechoVerificacao =>
-  r.prompt_identico === false ? "acervo_mudou" : r.respostas_identicas ? "igual" : "parecer_mudou";
+  r.formato_identico === false
+    ? "sistema_mudou"
+    : r.prompt_identico === false
+      ? "acervo_mudou"
+      : r.respostas_identicas
+        ? "igual"
+        : "parecer_mudou";
 
 /** "Documentos lidos", na comparação: o mesmo conjunto, ou o que entrou e saiu. */
 export const mudancaNasFontes = (r: RelatorioDeterminismo, dossie: Dossie) => {

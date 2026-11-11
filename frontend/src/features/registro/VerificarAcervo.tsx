@@ -198,9 +198,12 @@ const Resultado = ({ dossie, relatorio }: { dossie: Dossie; relatorio: Relatorio
   }
 
   const acervo = desfecho === "acervo_mudou";
+  const sistema = desfecho === "sistema_mudou";
   const pareceresDiferentes = !relatorio.respostas_identicas;
   const comparacao = compararPareceres(relatorio.resposta_original, relatorio.resposta_reexecutada);
-  const frase = acervo
+  const frase = sistema
+    ? "Este parecer foi registrado antes da atualização que passou a conferir cada trecho citado contra os documentos. Refeito hoje, ele sai no formato novo: a diferença vem do sistema, não necessariamente do acervo. Leia as duas versões antes de seguir usando o parecer antigo como evidência."
+    : acervo
     ? pareceresDiferentes
       ? "Com os documentos de hoje, o sistema chegou a um parecer diferente do registrado. Revise antes de seguir usando o parecer antigo como evidência."
       : "Com os documentos de hoje, o texto lido mudou, mas o sistema chegou ao mesmo parecer."
@@ -210,7 +213,11 @@ const Resultado = ({ dossie, relatorio }: { dossie: Dossie; relatorio: Relatorio
 
   return (
     <div className="flex flex-col gap-3.5 rounded-lg border border-achado/40 bg-achado/5 px-[18px] py-4 animate-surgir">
-      <Cabecalho tom="aviso" titulo={acervo ? "O acervo mudou" : "O parecer mudou"} tempo={tempo} />
+      <Cabecalho
+        tom="aviso"
+        titulo={sistema ? "O sistema mudou" : acervo ? "O acervo mudou" : "O parecer mudou"}
+        tempo={tempo}
+      />
       <p className="text-[15px] leading-[1.55]">{frase}</p>
 
       {pareceresDiferentes &&
@@ -222,7 +229,7 @@ const Resultado = ({ dossie, relatorio }: { dossie: Dossie; relatorio: Relatorio
           <LadoALado
             secoes={comparacao.secoes}
             rotuloAntes={`Registrado em ${diaMes(dossie.timestamp_iso)}`}
-            rotuloDepois={acervo ? "Com o acervo de hoje" : "Refeito hoje"}
+            rotuloDepois={acervo ? "Com o acervo de hoje" : sistema ? "Refeito pelo sistema de hoje" : "Refeito hoje"}
           />
         ))}
 

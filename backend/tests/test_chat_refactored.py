@@ -4,6 +4,7 @@ from unittest.mock import patch, MagicMock
 from main import app
 from api.models import ChatRequest, ChatResponse, ChatMessage
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
+from tests.apoio import parecer_json, recuperacao
 
 client = TestClient(app)
 
@@ -16,10 +17,12 @@ def mock_llm():
 
 @pytest.fixture
 def mock_retriever():
-    with patch("api.routes.get_parent_document_retriever") as mock:
-        mock_retriever_instance = MagicMock()
-        mock.return_value = mock_retriever_instance
-        yield mock_retriever_instance
+    # Até a Etapa 3 este fixture trocava `get_parent_document_retriever`, que a
+    # rota já não usava: os dois testes abaixo tocavam o índice e o Ollama de
+    # verdade e falhavam desde 10/09 (§6 do PROJECT_CONTEXT). Agora troca a
+    # função que a rota chama de fato.
+    with patch("api.routes.recuperar_documentos") as mock:
+        yield mock
 
 @pytest.fixture
 def mock_pandas_calc():
@@ -76,10 +79,14 @@ def test_chat_semantic_route(mock_llm, mock_retriever):
         "nome_arquivo": "contrato.pdf",
         "pagina": 5
     }
-    mock_retriever.invoke.return_value = [mock_doc]
+    mock_retriever.return_value = recuperacao(mock_doc)
 
     mock_synth_res = MagicMock()
-    mock_synth_res.content = "O contrato 001/2024 foi assinado em Janeiro de 2024."
+    mock_synth_res.content = parecer_json(
+        "O contrato 001/2024 foi assinado em Janeiro de 2024.",
+        base=[("contrato.pdf", 5, "O contrato 001/2024 foi assinado em Janeiro.", "data de assinatura")],
+    )
+    mock_synth_res.response_metadata = {"done_reason": "stop"}
     mock_llm.invoke.return_value = mock_synth_res
     
     payload = {
@@ -93,7 +100,11 @@ def test_chat_semantic_route(mock_llm, mock_retriever):
     response = client.post("/api/chat", json=payload)
     assert response.status_code == 200
     data = response.json()
-    assert data["answer"] == "O contrato 001/2024 foi assinado em Janeiro de 2024."
+    assert "O contrato 001/2024 foi assinado em Janeiro de 2024." in data["answer"]
+    # PRM-3: a citação foi conferida contra o trecho que entrou no contexto
+    evidencia = data["parecer"]["base_normativa"][0]
+    assert evidencia["verificacao"]["situacao"] == "conferido"
+    assert evidencia["arquivo"] == "contrato.pdf" and evidencia["pagina"] == 5
     assert len(data["sources"]) == 1
     assert data["sources"][0]["filename"] == "contrato.pdf"
     assert data["sources"][0]["page"] == 5
@@ -115,7 +126,7 @@ def test_chat_hybrid_route(mock_llm, mock_retriever, mock_pandas_calc):
         "nome_arquivo": "edital.pdf",
         "pagina": "3"
     }
-    mock_retriever.invoke.return_value = [mock_doc]
+    mock_retriever.return_value = recuperacao(mock_doc)
 
     mock_pandas_calc.return_value = {
         "answer": "A soma das notas fiscais na planilha é R$ 95.000,00.",
@@ -123,7 +134,12 @@ def test_chat_hybrid_route(mock_llm, mock_retriever, mock_pandas_calc):
     }
 
     mock_synth_res = MagicMock()
-    mock_synth_res.content = "Sim, o valor limite do contrato é de R$ 100.000,00 e a soma das notas fiscais na planilha é de R$ 95.000,00, estando abaixo do limite."
+    mock_synth_res.content = parecer_json(
+        "Sim, o valor limite do contrato é de R$ 100.000,00 e a soma das notas fiscais na planilha é de R$ 95.000,00, estando abaixo do limite.",
+        base=[("edital.pdf", 3, "Valor total limite do contrato: R$ 100.000,00.", "limite"),
+              ("RESULTADO_DO_CALCULO", 0, "A soma das notas fiscais na planilha é R$ 95.000,00.", "soma")],
+    )
+    mock_synth_res.response_metadata = {"done_reason": "stop"}
     mock_llm.invoke.return_value = mock_synth_res
     
     payload = {
@@ -135,6 +151,9 @@ def test_chat_hybrid_route(mock_llm, mock_retriever, mock_pandas_calc):
     assert response.status_code == 200
     data = response.json()
     assert "abaixo do limite" in data["answer"]
+    # o resultado do Pandas também é citável e conferível (pseudo-documento do HYBRID)
+    situacoes = [e["verificacao"]["situacao"] for e in data["parecer"]["base_normativa"]]
+    assert situacoes == ["conferido", "conferido"]
     assert len(data["sources"]) == 1
     assert data["sources"][0]["filename"] == "edital.pdf"
     assert data["sources"][0]["page"] == 3

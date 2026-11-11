@@ -10,8 +10,10 @@ import { dirService } from "@/services/dirService";
 import { useCurrentAudit } from "@/context/CurrentAuditContext";
 import { useAuditsResumed } from "@/context/AuditsResumedContext";
 import { useSidebar } from "@/context/SidebarContext";
+import { useVisualizador } from "@/context/visualizadorContext";
+import { chaveDoParecer, marcacoesDoParecer, primeiraComDestaque } from "@/features/visualizador/marcacoes";
 import { fileService } from "@/services/fileService";
-import { API_BASE_URL, apiService } from "@/services/apiService";
+import { API_BASE_URL, apiService, type ParecerEstruturado } from "@/services/apiService";
 import { useStatusBackend, type StatusBackend } from "@/hooks/useStatusBackend";
 import { useUsuario } from "@/hooks/useUsuario";
 import { avancarTrilha, encerrarTrilha, type EtapaViva } from "./trilha";
@@ -38,6 +40,7 @@ export const QueryTerminal = () => {
   const navigate = useNavigate();
   const { status, info, detalhe } = useStatusBackend();
   const usuario = useUsuario();
+  const { abrirMarcacao } = useVisualizador();
 
   const [inputMessage, setInputMessage] = useState("");
   // Auditoria que está esperando um parecer. Guardar o id (e não só um
@@ -61,6 +64,13 @@ export const QueryTerminal = () => {
   const mensagens = currentAudit?.contents ?? [];
   const isChatting = chatAuditId !== undefined;
   const conversandoAqui = isChatting && chatAuditId === auditId;
+
+  // A auditoria que está na tela AGORA, para o fim de uma consulta (que pode
+  // terminar depois de o usuário trocar de auditoria) saber se ainda é a dela.
+  const auditIdNaTela = useRef(auditId);
+  useEffect(() => {
+    auditIdNaTela.current = auditId;
+  }, [auditId]);
 
   const anexar = (id: string, msg: AuditMessage) =>
     setCurrentAudit((atual) =>
@@ -130,14 +140,18 @@ export const QueryTerminal = () => {
       anexar(id, userMsg);
       await auditService.logContent(id, userMsg);
 
-      // Mesmo histórico de antes, inclusive a pergunta atual (duplicação
-      // registrada no §6 do PROJECT_CONTEXT, não alterada aqui). Só o `aviso`,
-      // que é nota local da tela, fica de fora.
+      // CTX-2 (Etapa 3): a conversa ANTERIOR, sem a pergunta atual — ela vai em
+      // `question`; antes ia nos dois lugares (§6). O backend também limita o
+      // tamanho e reduz pareceres antigos à conclusão (`api/janela.py`).
       // Pareceres que se apoiaram em documento depois removido ficam fora.
-      const historyPayload = historicoParaBackend([...audit.contents, userMsg]);
+      const historyPayload = historicoParaBackend(audit.contents);
 
       let ultimoQueryId: string | undefined;
       let registroFalhou = false;
+      let parecer: ParecerEstruturado | undefined;
+      // REC-9: a consulta só usa os documentos desta auditoria (o "Acervo da
+      // auditoria" da barra lateral). Antes, usava o índice de todas.
+      const documentos = audit.docs.map((d) => d.name);
       const answer = await apiService.chatStream(trimmedMessage, historyPayload, {
         signal: controle.signal,
         onStage: (stage, info) => {
@@ -145,14 +159,15 @@ export const QueryTerminal = () => {
           setTrilha(trilhaAtual);
         },
         onToken: (t) => setStreamText((atual) => atual + t),
-        onDone: (sources, queryId) => {
+        onDone: (sources, queryId, final) => {
           fontes = sources.map((s) => ({ arquivo: s.filename, pagina: s.page ?? null }));
           // `done` sem `query_id`: o parecer saiu, mas o backend não gravou o
           // dossiê (ver `_registrar_dossie`). A tela precisa lembrar disso.
           if (queryId) ultimoQueryId = queryId;
           else registroFalhou = true;
+          if (final?.parecer) parecer = final.parecer;
         },
-      });
+      }, documentos);
 
       const aiResponse: AuditMessage = {
         role: "ai",
@@ -160,11 +175,23 @@ export const QueryTerminal = () => {
         trilha: encerrarTrilha(trilhaAtual, performance.now()),
         ...(fontes.length > 0 ? { fontes } : {}),
         ...(ultimoQueryId ? { queryId: ultimoQueryId } : registroFalhou ? { registroFalhou: true } : {}),
+        ...(parecer ? { parecer } : {}),
       };
 
       await auditService.logContent(id, aiResponse);
-      setRecemEmitida({ auditId: id, idx: audit.contents.length + 1 });
+      const idx = audit.contents.length + 1;
+      setRecemEmitida({ auditId: id, idx });
       anexar(id, aiResponse);
+
+      // Etapa 4 (rastreabilidade visual): o parecer chega e o leitor abre sozinho
+      // no primeiro trecho conferido, na página certa e com o destaque. Só o
+      // parecer FINAL faz isso — o rascunho do streaming ainda não foi conferido,
+      // e a página que o modelo declara lá pode mudar na conferência.
+      if (parecer && auditIdNaTela.current === id) {
+        const marcacoes = marcacoesDoParecer(parecer, chaveDoParecer(id, idx));
+        const primeira = primeiraComDestaque(marcacoes);
+        if (primeira) abrirMarcacao(marcacoes, primeira.id);
+      }
     } catch (error: unknown) {
       if (controle.signal.aborted) {
         anexar(id, {
@@ -209,7 +236,10 @@ export const QueryTerminal = () => {
   };
 
   return (
-    <section className="flex h-full w-full min-w-0 flex-col">
+    // `@container/terminal`: com o leitor de documentos aberto a coluna estreita
+    // sem a janela mudar, então o que se adapta à largura olha para a coluna
+    // (`@max-[…]/terminal:`), não para a janela.
+    <section className="@container/terminal flex h-full w-full min-w-0 flex-col">
       <header className="h-[110px] shrink-0 border-b bg-background">
         <div className="mx-auto flex h-full w-full max-w-[684px] flex-col justify-center gap-2 px-9">
           <div className="flex items-center gap-3">
@@ -243,7 +273,7 @@ export const QueryTerminal = () => {
               {secao?.nome} · {secao?.docs} {currentAudit?.docs.length === 1 ? "documento" : "documentos"}
             </p>
             {info && (
-              <p className="rotulo hidden max-w-[150px] shrink-0 text-left leading-[1.45] tracking-[0.1em] text-muted-foreground min-[900px]:block">
+              <p className="rotulo hidden max-w-[150px] shrink-0 text-left leading-[1.45] tracking-[0.1em] text-muted-foreground @min-[580px]/terminal:block">
                 {info.llm} · {info.embeddings}
               </p>
             )}
@@ -279,13 +309,15 @@ export const QueryTerminal = () => {
                 <NotaDeSessao>Auditoria criada · {secao?.criada}</NotaDeSessao>
 
                 {mensagens.map((msg, idx) => {
-                  const key = `${auditId}-${idx}`;
+                  const key = chaveDoParecer(auditId ?? "", idx);
                   const ultima = idx === mensagens.length - 1 && !conversandoAqui;
                   const semEntrada =
                     !!recemEmitida && recemEmitida.auditId === auditId && recemEmitida.idx === idx;
 
                   if (msg.role === "ai")
-                    return <MensagemParecer key={key} mensagem={msg} ultima={ultima} semEntrada={semEntrada} />;
+                    return (
+                      <MensagemParecer key={key} chave={key} mensagem={msg} ultima={ultima} semEntrada={semEntrada} />
+                    );
                   if (msg.role === "error") return <MensagemErro key={key} content={msg.content} />;
                   if (msg.role === "aviso") return <MensagemAviso key={key} content={msg.content} />;
                   return <MensagemUsuario key={key} content={msg.content} usuario={usuario} />;
