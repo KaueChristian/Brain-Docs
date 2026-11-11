@@ -96,7 +96,7 @@ export const Composer = ({
               variant="brand"
               size="xl"
               disabled={bloqueado}
-              title={bloqueado ? "Aguardando o parecer de outra auditoria" : "Enviar pergunta (Enter)"}
+              title={bloqueado ? "Aguardando o parecer de outra conversa" : "Enviar pergunta (Enter)"}
               className="group/enviar animate-aparecer text-[18px]"
             >
               <Send className="transition-transform duration-200 ease-saida group-hover/enviar:translate-x-0.5 group-hover/enviar:-translate-y-0.5" />

@@ -52,7 +52,13 @@ interface ElectronAPI {
 
     auditDocsPath(auditId: string):  Promise<string>;
 
-    auditContPath(auditId: string):  Promise<string>;
+    rmConversa(auditId: string, conversaId: string): Promise<void>;
+
+    conversasIndicePath(auditId: string): Promise<string>;
+
+    conversasDir(auditId: string): Promise<string>;
+
+    conversaPath(auditId: string, conversaId: string): Promise<string>;
 
     auditDocsDir(auditId: string):  Promise<string>;
 

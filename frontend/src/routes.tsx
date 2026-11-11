@@ -13,7 +13,9 @@ const router = createHashRouter([
     element: <AppLayout />,
     children: [
       {
-        path: ":audit?",
+        // Auditoria é a pasta; conversa é cada histórico dentro dela. Sem
+        // `conversa`, a tela abre uma conversa nova sobre o mesmo acervo.
+        path: ":audit?/:conversa?",
         element: <AppPage />,
       },
 

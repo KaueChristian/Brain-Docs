@@ -48,8 +48,17 @@ contextBridge.exposeInMainWorld("electron", {
     auditDocsPath: (auditId: string) =>
       ipcRenderer.invoke("dirs:auditDocsPath", auditId),
 
-    auditContPath: (auditId: string) =>
-      ipcRenderer.invoke("dirs:auditContPath", auditId),
+    rmConversa: (auditId: string, conversaId: string) =>
+      ipcRenderer.invoke("dirs:rmConversa", auditId, conversaId),
+
+    conversasIndicePath: (auditId: string) =>
+      ipcRenderer.invoke("dirs:conversasIndicePath", auditId),
+
+    conversasDir: (auditId: string) =>
+      ipcRenderer.invoke("dirs:conversasDir", auditId),
+
+    conversaPath: (auditId: string, conversaId: string) =>
+      ipcRenderer.invoke("dirs:conversaPath", auditId, conversaId),
 
     auditDocsDir: (auditId: string) =>
       ipcRenderer.invoke("dirs:auditDocsDir", auditId),

@@ -474,6 +474,30 @@ O recorte é gravado no dossiê (`escopo`, selado quando presente), e a verifica
 | Gabarito com o recorte da "Teste" (13 × 3) | ✅ **39/39**; página da evidência certa 30/30; citações 48 conferidas, **0 corrigidas** (eram 21), 0 não localizadas. Comparado com 10/11 (sem recorte): o Artefatos.pdf entrava no contexto das 39 respostas (e o `documento.pdf` em 3), agora nenhuma; os trechos da própria auditoria são **idênticos e na mesma ordem em 39/39**, ou seja, o recorte só tirou o que vinha de fora. Prompt (mediana) de 5.844 para 2.402 tokens. Tempo de 19,8 s para 9,4 s, mas a GPU estava mais livre nesta rodada (48 contra 35 tok/s), então só a queda do prompt é efeito direto. Desvios registrados de 18/39 para 15/39: saíram os 3 espúrios de `partes` (eram sobre o Artefatos) e as 3 lacunas de `sancoes`; **apareceram 3 espúrios em `prazo_execucao`**: o parecer acerta os 180 dias e o desvio diz que o edital não fixa o prazo. É contradição do modelo com o mesmo contexto da auditoria (12 legítimos e 3 espúrios; antes, 15 e 3). As 3 repetições saem idênticas (determinístico): são 13 amostras. Arquivo: `data/cache/comparacao_modelos/20261111-escopo-auditoria/` |
 | Tela | ✅ App empacotado (`app://brain-docs`, `userData` isolado), backend e Ollama reais, dossiês em pasta temporária. A barra lateral diz "Acervo da auditoria" e lista os documentos da auditoria. **Auditoria sem documentos:** abstenção em 0,6 s, sem rotear nem buscar. **"Teste (cópia)"**, pergunta respondida só pelo `documento.pdf` (de outra auditoria): abstenção em 5,9 s, nenhum trecho consultado. Na mesma auditoria, vigência e garantia saem certas, com "Consultados" só com contrato e edital (antes do REC-9, o Artefatos aparecia ali). **"Só o material didático"**: a mesma pergunta do risco é respondida pelo `documento.pdf` p. 53, o único documento dessa auditoria. Os 5 dossiês gravaram o recorte certo (`[]`, os 3 da "Teste", `["documento.pdf"]`). A reexecução no acervo atual de 4 deles (as 2 abstenções, garantia e risco) saiu idêntica: determinismo estrito, mesmas fontes, mesmo prompt, selo íntegro. A abstenção da "Teste" voltou abstenção, e sem o recorte a mesma pergunta responde pelo `documento.pdf` (linha "Contaminação") |
 
+### Auditorias como pastas de conversas (✅ implementado e validado ao vivo em 11/11/2026)
+
+**Pedido do autor (11/11/2026):** a auditoria passa a ser um **grupo de conversas**, como os projetos do Claude: uma pasta na barra lateral com vários históricos dentro. O único requisito além da organização: **uma conversa nova dentro da auditoria usa os mesmos documentos importados**. Memória compartilhada entre as conversas foi **descartada pelo autor**: cada conversa só envia ao modelo o próprio histórico. Feito antes das Etapas 5 e 6 por decisão do autor, porque não interfere nelas (é só armazenamento e tela; o pipeline de consulta não mudou).
+
+**Como ficou:**
+- **Disco:** `<auditoria>/conversas.json` (índice: id, título, criada, atualizada) e `<auditoria>/conversas/<id>.json` (as mensagens, no mesmo formato do antigo `cont.json`). `meta.json` e `docs.json` não mudaram: o acervo continua sendo da auditoria (REC-9), comum a todas as conversas.
+- **Migração:** na abertura do app, o processo principal do Electron (`electron/conversas.ts`) converte cada auditoria do `general.json` que ainda não tem `conversas.json`. Um `cont.json` com mensagens vira uma conversa com o título da primeira pergunta; um vazio não vira conversa. Nada é apagado: o `cont.json` é renomeado para `cont.migrado.json` depois que a conversa e o índice estão gravados. Idempotente (a presença de `conversas.json` marca que já foi feito).
+- **Rota:** `/app/<auditoria>/<conversa>`. Sem `<conversa>` é a tela de conversa nova. A conversa só é criada (e ganha título) quando a primeira pergunta é enviada, para não acumular conversas vazias.
+- **Barra lateral** (`features/PastaAuditoria.tsx`, `Collapsible` do shadcn): cada auditoria é uma pasta com "NN docs · NN conversas · data". Aberta, mostra "Nova conversa" e as conversas (mais recente primeiro). Excluir a auditoria é o ícone que aparece no hover, com confirmação no próprio item (como no acervo). Quais pastas estão abertas é lembrado em `localStorage` (conveniência; sem ele começam fechadas). A auditoria na tela abre sozinha.
+- **Cabeçalho do terminal:** a lixeira agora exclui **a conversa** ("Excluir esta conversa?"), não a auditoria. A nota do topo virou "Conversa iniciada · data".
+- **Registro de consultas:** reúne as consultas de **todas** as conversas da auditoria.
+- **Remover documento:** marca "fonte removida" nos pareceres de todas as conversas de todas as auditorias.
+
+**Validação** (app Electron em modo dev, o mesmo que o autor usa, com os dados reais de `data/user_data/audits/`; cópia de segurança em `data/user_data/audits.bak-20261111/`; dossiês de teste numa pasta temporária via `AUDIT_LOG_DIR`; dirigido por CDP):
+
+| Cenário | Resultado observado |
+|---|---|
+| Migração isolada (cópia dos dados reais, Node 24 direto do `.ts`) | ✅ "Teste" (2 mensagens) virou 1 conversa com conteúdo idêntico e título "Qual é o prazo de vigência do contrato 045/2024?"; "teste2"/"teste3" (vazias) sem conversa; `cont.migrado.json` byte a byte igual ao original; segunda passada = `ja_migrada`; id `../x` rejeitado |
+| Migração no app real | ✅ log `[conversas] auditoria … migrada` para as 3 auditorias do `general.json`; a pasta órfã `9a69dd05` (fora do `general.json`) não foi tocada |
+| Roteiro CDP, **21/21 conferências** | ✅ pastas fechadas no início; a do "Teste" abre com "Nova conversa" + a conversa migrada, que abre pela URL e mostra o parecer antigo; **conversa nova no "Teste" envia os 3 documentos da auditoria e `history: []`** (resposta simulada no renderer, sem o modelo; conversa excluída em seguida, a migrada ficou); auditoria nova não cria conversa vazia; com o backend real (auditoria sem documentos → abstenção, sem o modelo): a 2ª pergunta da conversa A leva as 2 mensagens dela, **a conversa B começa com `history: []`**, a pasta lista B acima de A, A reabre só com o próprio histórico; registro de consultas da auditoria = **3 consultas** (2 da A + 1 da B), 3 íntegras; após recarregar, a conversa B e a pasta aberta voltam; excluir a auditoria pela barra tira do `general.json`, do disco e da lista; nenhum erro ou aviso no console |
+| Estática | ✅ `tsc -b` (app e Electron) sem erro; `eslint` nos arquivos tocados limpo (restam os 6 `react-refresh` antigos dos contextos); `npm run build:electron` e `vite build` ok |
+
+**Não validado:** a remoção de documento com pareceres em várias conversas (apagaria o documento do índice real); a lógica é a mesma de antes, aplicada a cada conversa do índice.
+
 ### Rastreabilidade visual — requisito funcional formal (✅ Etapa 4 implementada e validada em 11/11/2026)
 
 | ID | Item | Status | Nota |
@@ -574,9 +598,16 @@ frontend/src/
   components/ui/          — componentes do shadcn (base-vega): button, dialog, card, badge, input, textarea, label,
                             separator, tooltip, collapsible, progress. Adicionar: `npx shadcn@latest add <nome>`
   components/Marca.tsx    — logotipo (PNG branco usado como máscara, a cor vem do texto do contexto)
-  features/SideBar.tsx    — auditorias recentes, acervo da auditoria (o recorte de toda consulta
-                            dela, REC-9), recolhível (Ctrl+B);
+  features/SideBar.tsx    — auditorias como pastas de conversas (11/11), acervo da auditoria (o recorte
+                            de toda consulta dela, REC-9, comum a todas as conversas), recolhível (Ctrl+B);
                             importar, cancelar importação, remover documento
+  features/PastaAuditoria.tsx — a pasta: abre/fecha (Collapsible), "Nova conversa", as conversas, excluir
+                            a auditoria com confirmação inline
+  services/auditService.ts — auditoria + conversa aberta, criar/gravar/excluir conversa, excluir auditoria
+  utils/tituloDaConversa.ts — título = primeira pergunta (usado pela tela e pela migração)
+frontend/electron/conversas.ts — layout em disco das conversas e migração do `cont.json` antigo
+                            (roda em `ensureDataDirs`, antes da janela abrir); ids validados antes de virar caminho
+data/user_data/audits/<id>/ — meta.json, docs.json (acervo), conversas.json (índice), conversas/<id>.json
   features/DocumentoImportado.tsx — item da lista com remoção e confirmação inline
   features/useImportacao.ts — fila de importação (vários arquivos, um por vez, cancelável)
   features/ImportacaoEmCurso.tsx — item da fila: "na fila" / indexando / cancelando
@@ -594,8 +625,9 @@ frontend/build/           — ícone do aplicativo (icon.ico/icon.png) e a logo 
     Selo.tsx, tomSelo.ts  — o selo nos 4 tons (ok, ruim, aviso, quieto)
   services/documentService.ts — tira o documento das listas de TODAS as auditorias (disco)
   features/home/
-    QueryTerminal.tsx     — conversa: envio (com o acervo da auditoria, REC-9), streaming, rolagem,
-                            status do backend, exclusão; abre o leitor no fim do parecer (Etapa 4)
+    QueryTerminal.tsx     — conversa: envio (com o acervo da auditoria, REC-9; a 1ª pergunta cria a
+                            conversa), streaming, rolagem, status do backend, exclusão da conversa;
+                            abre o leitor no fim do parecer (Etapa 4)
     MensagensChat.tsx     — balão do usuário, cartão do parecer (régua verde, selos "Consultados"), resposta em construção
     TrilhaAuditoria.tsx   — trilha da consulta (etapas + tempos); lógica em trilha.ts
     AnswerMarkdown.tsx    — parecer em markdown: etiquetas de seção, estados de evidência e
@@ -652,6 +684,14 @@ Ordem definida por dependência técnica (não é ordem arbitrária — ver just
 - 🚫 **(achado, não corrigido) Com o Ollama parado, a tela culpa o acervo.** Visto ao vivo: com o Ollama fechado, o roteamento cai no fallback e a busca densa falha (a degradação vai para o dossiê). A BM25 sozinha não passa o limiar, e o parecer diz "Nenhum documento do acervo indexado atingiu o limiar de relevância", até para a vigência do contrato. A causa real (o motor desligado) não aparece na tela. Correção provável: com a busca densa degradada, emitir um erro explícito em vez da abstenção.
 - ℹ️ **(achado na tela, não corrigido) A abstenção por limiar ainda fala do "acervo indexado".** Numa auditoria com documentos, a pergunta cuja resposta só existe em outra auditoria recebe "Nenhum documento do acervo indexado atingiu o limiar de relevância" e a lacuna "A base documental indexada não contém trecho pertinente". Com o recorte, "acervo" é o da auditoria (é o nome da lista lateral), mas "desta auditoria" seria mais exato. Mudar o texto muda o parecer gravado: a reexecução de dossiês antigos de abstenção passaria a acusar "o sistema mudou", o que é o comportamento esperado do registro.
 
+### Limites conhecidos das pastas de conversas (11/11/2026)
+
+- ℹ️ **Não dá para renomear uma conversa** (o título é a primeira pergunta) nem a auditoria. Evolução simples se o autor quiser.
+- ℹ️ **Uma consulta por vez no app inteiro**, como antes: com uma conversa esperando o parecer, as outras ficam com o envio bloqueado ("Aguardando o parecer de outra conversa").
+- ℹ️ **Excluir a auditoria enquanto uma conversa dela espera o parecer** não interrompe a consulta (o botão fica na barra lateral, longe do controle do stream); o parecer chega e não tem onde ser gravado. O dossiê é gravado no backend normalmente.
+- ℹ️ **`cont.migrado.json`** fica em cada auditoria migrada como cópia do formato antigo. Nada o lê; pode ser apagado quando o autor quiser.
+- ℹ️ **Outro agente que leia `cont.json` diretamente** (ferramentas, scripts) não encontra mais a conversa: o caminho agora é `conversas/<id>.json`.
+
 ### Limites conhecidos da Etapa 4 (11/11/2026)
 
 - ⚠️ **A abertura automática segue a ordem em que o modelo citou.** Visto ao vivo em "partes": o modelo listou primeiro um trecho do documento-distrator (Artefatos p. 38, que ele mesmo diz não mencionar as partes) e só depois o do contrato. O leitor abre no primeiro, e o trecho que sustenta a conclusão fica a um clique (↓). Sem um sinal confiável de qual trecho sustenta a conclusão, escolher outro seria adivinhar. Relacionado: o distrator deveria sair do índice (limites da Etapa 3, abaixo).
@@ -689,7 +729,7 @@ Ordem definida por dependência técnica (não é ordem arbitrária — ver just
 - ✅ ~~**Sem interface.**~~ Resolvido em 04/11/2026 (§3, "Tela do registro da consulta"). `exportarLaudoMarkdown` continua no `apiService` sem uso: o laudo da tela é montado a partir do dossiê e sai em PDF (§7).
 - ✅ ~~**(04/11/2026) A reexecução em `acervo_atual` não reproduziu o parecer em 3 de 3 tentativas.**~~ Causa encontrada e corrigida no mesmo dia: dois caches do Ollama (o do slot e o de prompts em RAM). Ver §3, "Determinismo da reexecução".
 - 🚨 **A reprodutibilidade depende de `LLAMA_ARG_CACHE_RAM=0` no ambiente do Ollama** (README, Passo 0). Com o cache de RAM ligado, a reexecução pode voltar a dar `O parecer mudou` com o texto lido idêntico. O backend não consegue verificar essa configuração pela API do Ollama, e o dossiê não a registra: um dossiê gravado com o cache ligado não se distingue de um gravado com ele desligado. **Na máquina do autor ela foi gravada em 04/11/2026** como variável de usuário (`setx`, ao lado de `OLLAMA_FLASH_ATTENTION` e `OLLAMA_KV_CACHE_TYPE`). Conferido abrindo o Ollama pelo caminho normal (`ollama app.exe`): o `server.log` registra `prompt cache is disabled`. Em outra máquina é preciso repetir (README).
-- ⚠️ **O registro de consultas é por auditoria a partir do `cont.json`** (os `queryId` que ela aponta), porque o dossiê no backend não tem dono. Pareceres com `Falha ao registrar` ficam fora da lista (não há dossiê). Excluir uma auditoria não apaga os dossiês dela em `data/audit_logs/`.
+- ⚠️ **O registro de consultas é por auditoria a partir das conversas dela** (os `queryId` que elas apontam; até 11/11 era o `cont.json`), porque o dossiê no backend não tem dono. Pareceres com `Falha ao registrar` ficam fora da lista (não há dossiê). Excluir uma auditoria ou uma conversa não apaga os dossiês dela em `data/audit_logs/`.
 - ⚠️ **O "Salvar PDF" depende do diálogo nativo**; na validação ele foi preenchido por mensagens de janela (`WM_SETTEXT` + `IDOK`), não por teclado — o caminho que o usuário faz clicando não foi exercitado por uma pessoa.
 - ℹ️ **O selo sob o parecer lê o dossiê uma vez por sessão** (cache); o laudo e o registro de consultas releem ao abrir. Um dossiê alterado com o app aberto só muda o selo do parecer depois de recarregar a janela (ou ao abrir o laudo/lista, que mostram o estado real).
 - ⚠️ **O selo não resiste a quem edita o JSON E recalcula o hash** — não há chave secreta nem encadeamento entre registros. Detecta edição acidental ou ingênua. Evolução possível: encadear o selo de cada dossiê ao do anterior.
@@ -760,6 +800,7 @@ Ordem definida por dependência técnica (não é ordem arbitrária — ver just
 
 | Data | Decisão | Motivo |
 |---|---|---|
+| 2026-11-11 | **A auditoria vira uma pasta de conversas que compartilham o acervo, sem memória compartilhada** (`conversas.json` + `conversas/<id>.json`; rota `/app/<auditoria>/<conversa>`; conversa criada só na 1ª pergunta; `cont.json` migrado na abertura e preservado como `cont.migrado.json`) | Pedido do autor: organizar o conhecimento por trabalho, como os projetos do Claude, com o mesmo acervo em toda conversa nova. A memória entre conversas foi descartada pelo autor. Isso também evita três problemas: parecer apoiado em texto que o modelo escreveu antes em vez do documento, contexto não selado no dossiê (reprodutibilidade) e a janela de 16k já perto do limite. O índice em arquivo próprio (e não no `meta.json`) evita que a gravação de mensagens e a importação de documentos sobrescrevam uma à outra |
 | 2026-09-04 | Auditoria completa do pipeline RAG contra `documentacao_projeto/` | Levantar estado real vs. aspiracional |
 | 2026-09-05 | Onda 0 (6 correções críticas) implementada e validada ao vivo com Ollama real | Contenção antes de qualquer reindexação |
 | 2026-09-05 | Bug do agente Pandas corrigido em 3 iterações (`ValueError` → `agent_scratchpad` → releitura de disco) | Encontrado ao rodar o sistema de verdade, fora do escopo da auditoria estática |
@@ -834,6 +875,11 @@ Ordem definida por dependência técnica (não é ordem arbitrária — ver just
 ## 8. Changelog
 
 > Toda entrada de código relevante entra aqui, mais recente no topo. Formato: `data — o que mudou — arquivo(s) — por quê`.
+
+- **2026-11-11** — **Auditorias como pastas de conversas.** Pedido do autor: várias conversas por auditoria, todas com o mesmo acervo, sem memória compartilhada. Evidência em §3 ("Auditorias como pastas de conversas"), decisão em §7, limites em §6.
+  - **Electron:** `electron/conversas.ts` (novo: layout e migração do `cont.json`, validação de ids); `electron/ipc/dirs.ts` (migração em `ensureDataDirs`; `conversasIndicePath`, `conversasDir`, `conversaPath`, `rmConversa`; `auditContPath` removido); `electron/preload.ts`, `src/types/electron.d.ts`, `src/services/dirService.ts`.
+  - **Tela:** `features/PastaAuditoria.tsx` (novo); `features/SideBar.tsx` (pastas, ordem pela última atividade, exclusão da auditoria); `features/home/QueryTerminal.tsx` (1ª pergunta cria a conversa; lixeira exclui a conversa; chaves por conversa); `pages/App.tsx` + `routes.tsx` (`:audit?/:conversa?`); `services/auditService.ts` (reescrito); `services/documentService.ts` e `features/registro/RegistroConsultas.tsx` (todas as conversas); `utils/CreateNewAudit.ts`; `utils/tituloDaConversa.ts` (novo); `types/audit.ts` (`ConversaMeta`, `Audit.conversaId`); `features/home/Composer.tsx` (texto).
+  - **Dados:** as 3 auditorias do autor migradas; cópia de segurança em `data/user_data/audits.bak-20261111/`.
 
 - **2026-11-11** — **Etapa 4 concluída, e o REC-9 validado na tela e no gabarito.** Sem mudança de código. Evidência em §3 ("Etapa 4" e "REC-9").
   - **No app empacotado, com o backend e o Ollama reais:** a pergunta digitada abre o leitor sozinha no fim do stream; durante a redação ele fica fechado. Isso vale também para a "referência corrigida": no `documento.pdf`, o modelo citou a p. 54 e o trecho está na 53. A abstenção não abre o leitor. Cada auditoria só consulta os próprios documentos, e a reexecução refaz a busca no mesmo recorte.

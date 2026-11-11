@@ -1,6 +1,7 @@
 import { app, ipcMain } from "electron";
 import fs from "fs/promises";
 import path from "path";
+import { migrarAuditorias, validarId } from "../conversas";
 
 const getDataDirectory = () => {
   if (process.env.ELECTRON_DEV == "true") {
@@ -33,7 +34,13 @@ export const ensureDataDirs = async () => {
       "utf-8",
     );
   }
+
+  // Auditorias do formato antigo (uma conversa em `cont.json`) viram pastas de
+  // conversas antes de a tela abrir.
+  await migrarAuditorias(getAuditsDirectory());
 };
+
+const auditDir = (auditId: string) => path.join(getAuditsDirectory(), validarId(auditId, "Auditoria"));
 
 export const registerDirHandlers = () => {
   ipcMain.handle("dirs:mkdir", async (_, directoryPath: string) => {
@@ -44,8 +51,13 @@ export const registerDirHandlers = () => {
 
   ipcMain.handle("dirs:rmAuditDir", async (_, auditId: string) => {
     if (!auditId) throw new Error("Audit ID is required to remove directory");
-    const auditDirPath = path.join(getAuditsDirectory(), auditId);
-    await fs.rm(auditDirPath, { recursive: true, force: true });
+    await fs.rm(auditDir(auditId), { recursive: true, force: true });
+  });
+
+  ipcMain.handle("dirs:rmConversa", async (_, auditId: string, conversaId: string) => {
+    await fs.rm(path.join(auditDir(auditId), "conversas", `${validarId(conversaId, "Conversa")}.json`), {
+      force: true,
+    });
   });
 
   ipcMain.handle("dirs:dataDir", () => {
@@ -57,23 +69,31 @@ export const registerDirHandlers = () => {
   });
 
   ipcMain.handle("dirs:auditDir", (_, auditId: string) => {
-    return path.join(getAuditsDirectory(), auditId);
+    return auditDir(auditId);
   });
 
   ipcMain.handle("dirs:auditMetaPath", (_, auditId: string) => {
-    return path.join(getAuditsDirectory(), auditId, "meta.json");
+    return path.join(auditDir(auditId), "meta.json");
   });
 
   ipcMain.handle("dirs:auditDocsPath", (_, auditId: string) => {
-    return path.join(getAuditsDirectory(), auditId, "docs.json");
+    return path.join(auditDir(auditId), "docs.json");
   });
 
-  ipcMain.handle("dirs:auditContPath", (_, auditId: string) => {
-    return path.join(getAuditsDirectory(), auditId, "cont.json");
+  ipcMain.handle("dirs:conversasIndicePath", (_, auditId: string) => {
+    return path.join(auditDir(auditId), "conversas.json");
+  });
+
+  ipcMain.handle("dirs:conversasDir", (_, auditId: string) => {
+    return path.join(auditDir(auditId), "conversas");
+  });
+
+  ipcMain.handle("dirs:conversaPath", (_, auditId: string, conversaId: string) => {
+    return path.join(auditDir(auditId), "conversas", `${validarId(conversaId, "Conversa")}.json`);
   });
 
   ipcMain.handle("dirs:auditDocsDir", (_, auditId: string) => {
-    return path.join(getAuditsDirectory(), auditId, "docs");
+    return path.join(auditDir(auditId), "docs");
   });
 
   ipcMain.handle("dirs:generalDataPath", () => {

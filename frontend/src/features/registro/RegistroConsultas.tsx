@@ -13,7 +13,8 @@ import {
 import { useCurrentAudit } from "@/context/CurrentAuditContext";
 import { Pontos, Tickmark } from "@/features/home/TrilhaAuditoria";
 import type { Dossie } from "@/services/apiService";
-import type { Audit } from "@/types/audit";
+import type { Audit, AuditMessage } from "@/types/audit";
+import { auditService } from "@/services/auditService";
 import { IconeSelo } from "./Selo";
 import { LaudoDialog } from "./LaudoDialog";
 import { VerificarAcervo } from "./VerificarAcervo";
@@ -76,7 +77,26 @@ const ruim = (e?: EstadoRegistro) => e?.tipo === "nao_confere" || e?.tipo === "n
 const plural = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
 
 const ConteudoRegistro = ({ audit }: { audit: Audit }) => {
-  const consultas = useMemo(() => consultasDaAuditoria(audit.contents), [audit.contents]);
+  // Todas as conversas da auditoria, não só a aberta: o registro é da
+  // auditoria. A conversa aberta entra como está na tela (pode ter uma consulta
+  // recém-terminada); as demais, como estão no disco. A mais recente primeiro.
+  const [outras, setOutras] = useState<Map<string, AuditMessage[]>>();
+  useEffect(() => {
+    let ativo = true;
+    auditService.todasAsMensagens(audit.meta.id).then((porConversa) => {
+      if (ativo) setOutras(porConversa);
+    });
+    return () => {
+      ativo = false;
+    };
+  }, [audit.meta.id, audit.meta.conversas]);
+
+  const consultas = useMemo(() => {
+    if (!outras) return consultasDaAuditoria(audit.contents);
+    return audit.meta.conversas.flatMap((c) =>
+      consultasDaAuditoria(c.id === audit.conversaId ? audit.contents : (outras.get(c.id) ?? [])),
+    );
+  }, [outras, audit.meta.conversas, audit.conversaId, audit.contents]);
   // Relido a cada abertura (`fresco`): "íntegra" é a conferência feita agora.
   const [lidos, setLidos] = useState<Map<string, EstadoRegistro>>();
   const [filtro, setFiltro] = useState<Filtro>("todas");

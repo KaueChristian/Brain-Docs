@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { NoCurrentAudit } from "@/features/home/NoCurrentAudit";
 import { QueryTerminal } from "@/features/home/QueryTerminal";
 import { DualPaneLayout } from "@/layouts/DualPaneLayout";
@@ -12,22 +12,39 @@ export const AppPage = () => {
   const { fechar: fecharVisualizador } = useVisualizador();
 
   const params = useParams();
-  useEffect(() => {
-    // O leitor mostra as citações de um parecer DESTA auditoria: ao trocar de
-    // auditoria (ou voltar à tela inicial) ele fecha.
-    fecharVisualizador();
 
+  // A conversa que a tela já tem em memória. Quando a primeira pergunta cria a
+  // conversa, a URL passa a apontar para ela com a consulta ainda em curso:
+  // recarregar do disco nesse momento fecharia o leitor e trocaria o estado
+  // que a consulta está alimentando.
+  const naTela = useRef(currentAudit);
+  useEffect(() => {
+    naTela.current = currentAudit;
+  }, [currentAudit]);
+
+  useEffect(() => {
     if (!params.audit) {
       // /app sem auditoria (a marca do cabeçalho): volta para a tela inicial.
+      fecharVisualizador();
       setCurrentAudit(undefined);
       return;
     }
 
-    auditService.getAudit(params.audit).then(audit => {
-        setCurrentAudit(audit);
-      })
+    const atual = naTela.current;
+    if (atual && atual.meta.id === params.audit && atual.conversaId === params.conversa) return;
 
-  }, [params.audit, setCurrentAudit, fecharVisualizador]);
+    // O leitor mostra as citações de um parecer DESTA conversa: ao trocar de
+    // conversa ou de auditoria ele fecha.
+    fecharVisualizador();
+
+    let ativo = true;
+    auditService.getAudit(params.audit, params.conversa).then((audit) => {
+      if (ativo) setCurrentAudit(audit);
+    });
+    return () => {
+      ativo = false;
+    };
+  }, [params.audit, params.conversa, setCurrentAudit, fecharVisualizador]);
 
   return (
     <div className="h-full">

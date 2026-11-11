@@ -14,7 +14,7 @@ import {
   User,
   X,
 } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { cn } from "cn";
 import { NewAuditDialog } from "./home/NewAuditDialog";
 import { Button } from "@/components/ui/button";
@@ -31,7 +31,10 @@ import { ehPdf } from "./visualizador/marcacoes";
 import { DocumentoImportado } from "./DocumentoImportado";
 import { ImportacaoEmCurso } from "./ImportacaoEmCurso";
 import { mensagemDeFalha, useImportacao } from "./useImportacao";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { auditService } from "@/services/auditService";
+import type { AuditMeta } from "@/types/audit";
+import { PastaAuditoria } from "./PastaAuditoria";
 
 export const SideBar = () => {
   const { aberta, alternar } = useSidebar();
@@ -42,6 +45,30 @@ export const SideBar = () => {
   const { estado: visualizador, abrirDocumento, esquecerDocumento } = useVisualizador();
 
   const [removendo, setRemovendo] = useState<string>();
+  const navigate = useNavigate();
+  const { abertas, alternarPasta, abrirPasta } = usePastasAbertas();
+
+  // A auditoria na tela fica com a pasta aberta (criada agora, vinda da tela
+  // inicial ou do atalho "continuar de onde parou").
+  const idNaTela = currentAudit?.meta.id;
+  useEffect(() => {
+    if (idNaTela) abrirPasta(idNaTela);
+  }, [idNaTela, abrirPasta]);
+
+  const excluirAuditoria = async (id: string) => {
+    try {
+      await auditService.excluirAuditoria(id);
+    } catch (err: unknown) {
+      console.error(err);
+      registrarErro(`Não foi possível excluir a auditoria: ${mensagemDeFalha(err)}`);
+      return;
+    }
+    setAuditsResumed((lista) => lista.filter((a) => a.id !== id));
+    if (currentAudit?.meta.id === id) {
+      setCurrentAudit(undefined);
+      navigate("/app");
+    }
+  };
 
   /**
    * Reflete na tela o desaparecimento de um documento do acervo: listas de
@@ -88,7 +115,7 @@ export const SideBar = () => {
     }
   };
 
-  const recentes = [...auditsResumed].sort((a, b) => b.date.getTime() - a.date.getTime());
+  const recentes = [...auditsResumed].sort((a, b) => ultimaAtividade(b) - ultimaAtividade(a));
 
   return (
     <aside
@@ -153,48 +180,24 @@ export const SideBar = () => {
             </p>
           )}
 
-          <ul className="flex flex-col">
-            {recentes.map((a, i) => {
-              const ativa = currentAudit?.meta.id === a.id;
-              return (
-                <li
-                  key={a.id}
-                  className="animate-surgir"
-                  style={{ animationDelay: `${Math.min(i, 8) * 40}ms` }}
-                >
-                  <Link
-                    to={`/app/${a.id}`}
-                    aria-current={ativa ? "page" : undefined}
-                    className={cn(
-                      "group/item relative flex flex-col gap-1 rounded-sm px-3.5 py-2 outline-none",
-                      "transition-colors duration-200 ease-saida focus-visible:ring-3 focus-visible:ring-sidebar-ring/30",
-                      ativa ? "bg-background" : "hover:bg-sidebar-accent",
-                    )}
-                  >
-                    {/* A régua verde do item aberto é traçada de cima para baixo. */}
-                    <span
-                      aria-hidden
-                      className={cn(
-                        "absolute inset-y-0 left-0 w-0.5 origin-top bg-sidebar-primary",
-                        "transition-transform duration-500 ease-saida",
-                        ativa ? "scale-y-100" : "scale-y-0",
-                      )}
-                    />
-                    <span
-                      className={cn(
-                        "truncate text-[14.8px] leading-[22px] transition-colors duration-200",
-                        ativa ? "text-foreground" : "text-foreground/70 group-hover/item:text-foreground",
-                      )}
-                    >
-                      {a.name}
-                    </span>
-                    <span className="rotulo tracking-[0.07em] text-muted-foreground">
-                      {String(a.docs).padStart(2, "0")} docs · {dataCurta(a.date)}
-                    </span>
-                  </Link>
-                </li>
-              );
-            })}
+          <ul className="flex flex-col gap-0.5">
+            {recentes.map((a, i) => (
+              <li
+                key={a.id}
+                className="animate-surgir"
+                style={{ animationDelay: `${Math.min(i, 8) * 40}ms` }}
+              >
+                <PastaAuditoria
+                  audit={a}
+                  aberta={abertas.has(a.id)}
+                  ativa={currentAudit?.meta.id === a.id}
+                  conversaAtiva={currentAudit?.meta.id === a.id ? currentAudit.conversaId : undefined}
+                  quando={dataCurta(new Date(ultimaAtividade(a)))}
+                  onAlternar={() => alternarPasta(a.id)}
+                  onExcluir={() => excluirAuditoria(a.id)}
+                />
+              </li>
+            ))}
           </ul>
         </nav>
 
@@ -307,6 +310,50 @@ export const SideBar = () => {
       </div>
     </aside>
   );
+};
+
+/** Criação da auditoria ou a última mensagem de qualquer conversa dela. */
+const ultimaAtividade = (a: AuditMeta) =>
+  Math.max(a.date.getTime(), ...a.conversas.map((c) => c.atualizada.getTime()));
+
+const CHAVE_PASTAS = "brain-docs:pastas-abertas";
+
+/**
+ * Quais pastas estão abertas, lembrado entre aberturas do app. É conveniência
+ * da tela: sem o armazenamento (bloqueado, apagado), todas começam fechadas.
+ */
+const usePastasAbertas = () => {
+  const [abertas, setAbertas] = useState<Set<string>>(() => {
+    try {
+      const salvo = JSON.parse(localStorage.getItem(CHAVE_PASTAS) ?? "[]");
+      return new Set(Array.isArray(salvo) ? salvo.filter((x) => typeof x === "string") : []);
+    } catch {
+      return new Set();
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CHAVE_PASTAS, JSON.stringify([...abertas]));
+    } catch {
+      /* sem armazenamento: só não lembra na próxima vez */
+    }
+  }, [abertas]);
+
+  const alternarPasta = useCallback((id: string) => {
+    setAbertas((atual) => {
+      const nova = new Set(atual);
+      if (nova.has(id)) nova.delete(id);
+      else nova.add(id);
+      return nova;
+    });
+  }, []);
+
+  const abrirPasta = useCallback((id: string) => {
+    setAbertas((atual) => (atual.has(id) ? atual : new Set(atual).add(id)));
+  }, []);
+
+  return { abertas, alternarPasta, abrirPasta };
 };
 
 const TABULARES = ["csv", "json"];
