@@ -492,12 +492,21 @@ class Recuperacao:
     escopo: Optional[List[str]] = None
     # A pergunta cita pelo nome um arquivo indexado que NÃO é da auditoria.
     arquivo_fora_do_escopo: Optional[str] = None
+    # Diferencial #2: normas em vigor trazidas ao contexto no lugar da revogada
+    # (`vigencia_acervo.aplicar_versao_vigente`). Vazio na maioria das consultas.
+    versoes: List[dict] = field(default_factory=list)
 
     @property
     def abstencao(self) -> bool:
         return not self.docs
 
     def resumo(self) -> dict:
+        resumo = self._resumo_da_busca()
+        if self.versoes:
+            resumo["versoes_em_vigor"] = list(self.versoes)
+        return resumo
+
+    def _resumo_da_busca(self) -> dict:
         return {
             "limiares": {
                 "relevancia_min": settings.RELEVANCE_MIN_SCORE,

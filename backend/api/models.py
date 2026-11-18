@@ -1,4 +1,6 @@
-from pydantic import BaseModel
+from datetime import date
+
+from pydantic import BaseModel, field_validator
 from typing import Any, Dict, List, Optional, Literal, Union
 
 class ChatMessage(BaseModel):
@@ -8,6 +10,21 @@ class ChatMessage(BaseModel):
 class ChatRequest(BaseModel):
     question: str
     history: Optional[List[ChatMessage]] = None
+    # Diferencial #2: a data da transação auditada (AAAA-MM-DD), contra a qual a
+    # vigência dos documentos é conferida. Sem ela, vale a data que a PERGUNTA
+    # ancora ("em 10/05/2019") e, na falta de ambas, hoje.
+    data_referencia: Optional[str] = None
+
+    @field_validator("data_referencia")
+    @classmethod
+    def _data_valida(cls, valor: Optional[str]) -> Optional[str]:
+        if valor in (None, ""):
+            return None
+        try:
+            date.fromisoformat(valor)
+        except ValueError:
+            raise ValueError("data_referencia deve ser uma data válida no formato AAAA-MM-DD")
+        return valor
     # REC-9: os documentos da auditoria (nomes de arquivo, como foram importados).
     # A consulta só usa estes. None = o índice inteiro, o comportamento anterior,
     # mantido para clientes antigos e para as ferramentas de medição; lista vazia

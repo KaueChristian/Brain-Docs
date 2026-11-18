@@ -43,10 +43,16 @@ export const esquecerDocumentoNasAuditorias = async (nome: string): Promise<Audi
         afetadas.push({ auditId, docs: restantes.length });
       }
 
-      const contPath = await dirService.auditContPath(auditId);
-      const conteudo: AuditMessage[] = JSON.parse(await fileService.read(contPath));
-      const marcado = marcarFonteRemovida(conteudo, nome);
-      if (marcado !== conteudo) await fileService.write(contPath, JSON.stringify(marcado));
+      // Os pareceres de TODAS as conversas da auditoria: o acervo é comum a elas.
+      const conversas: { id: string }[] = JSON.parse(
+        await fileService.read(await dirService.conversasIndicePath(auditId)),
+      );
+      for (const { id } of conversas) {
+        const contPath = await dirService.conversaPath(auditId, id);
+        const conteudo: AuditMessage[] = JSON.parse(await fileService.read(contPath));
+        const marcado = marcarFonteRemovida(conteudo, nome);
+        if (marcado !== conteudo) await fileService.write(contPath, JSON.stringify(marcado));
+      }
     } catch (err) {
       console.error(`Não foi possível atualizar a auditoria ${auditId} após remover ${nome}:`, err);
     }

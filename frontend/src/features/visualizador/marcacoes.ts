@@ -49,6 +49,8 @@ export const ROTULO_MARCACAO: Record<TipoMarcacao, string> = {
   NAO_CONFORMIDADE: "Não conformidade",
   LACUNA: "Lacuna",
   CITACAO_INEXISTENTE: "Citação inexistente",
+  NORMA_FORA_DE_VIGENCIA: "Norma fora de vigência",
+  NORMA_CITADA_AUSENTE: "Norma citada fora do acervo",
 };
 
 /** Achado de auditoria (âmbar), e não fundamento do parecer (verde). */

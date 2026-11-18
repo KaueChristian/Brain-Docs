@@ -43,11 +43,24 @@ export interface AuditMessage {
   parecer?: ParecerEstruturado;
 }
 
+/** Uma conversa da auditoria, como aparece na barra lateral (`conversas.json`). */
+export interface ConversaMeta {
+  id: string;
+  /** A primeira pergunta, numa linha só. */
+  titulo: string;
+  criada: Date;
+  /** Última mensagem gravada: ordena a lista. */
+  atualizada: Date;
+}
+
 export interface AuditMeta {
   id: string;
   name: string;
   docs: number;
   date: Date;
+  /** Conversas da auditoria. Todas consultam o mesmo acervo (`docs.json`);
+   *  nenhuma enxerga o histórico das outras. */
+  conversas: ConversaMeta[];
 }
 
 export interface AuditDoc {
@@ -60,6 +73,10 @@ export interface AuditDoc {
 
 export interface Audit {
   meta: AuditMeta;
+  /** Conversa aberta. Ausente na tela de nova conversa: ela só é criada
+   *  (e ganha título) quando a primeira pergunta é enviada. */
+  conversaId?: string;
+  /** Mensagens da conversa aberta (vazia numa conversa nova). */
   contents: AuditMessage[];
   docs: AuditDoc[];
 }

@@ -39,6 +39,7 @@ import difflib
 import json
 import re
 import unicodedata
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
@@ -47,6 +48,10 @@ from pydantic import BaseModel, Field
 
 from data_processing.chunker import RE_PAGE_HEADER
 from data_processing import coord_store
+from data_processing.vigencia import (
+    REVOGADO, ContextoVigencia, ItemVigencia, chave_norma, descrever, e_aviso, e_desvio, trata_do_documento,
+)
+from data_processing.ceticismo import NormasDoAcervo, citacoes_sem_lastro, descrever_sem_lastro
 
 # Versão do contrato do parecer estruturado. Muda quando o esquema ou as regras
 # de verificação mudarem de um jeito que torne pareceres antigos incomparáveis.
@@ -59,11 +64,22 @@ ROTULO_ESTADO = {
     "ABSTENCAO": "ABSTENÇÃO",
 }
 
+# Os tipos que o MODELO pode apontar (é o enum do esquema de saída dele).
 TIPOS_DESVIO = ("NAO_CONFORMIDADE", "LACUNA", "CITACAO_INEXISTENTE")
+# Só o sistema emite este (diferencial #2). Fica fora do esquema do modelo de
+# propósito: a decisão de que uma norma está fora de vigência é determinística
+# (`data_processing/vigencia.py`), e mudar o esquema mudaria o formato de saída
+# de toda consulta e de todo dossiê.
+TIPO_DESVIO_VIGENCIA = "NORMA_FORA_DE_VIGENCIA"
+# Diferencial #5 (fatia determinística): o fundamento remete a uma norma que não
+# está na auditoria. Também só do sistema, pelo mesmo motivo.
+TIPO_DESVIO_SEM_LASTRO = "NORMA_CITADA_AUSENTE"
 ROTULO_DESVIO = {
     "NAO_CONFORMIDADE": "Não conformidade",
     "LACUNA": "Lacuna",
     "CITACAO_INEXISTENTE": "Citação inexistente",
+    TIPO_DESVIO_VIGENCIA: "Norma fora de vigência",
+    TIPO_DESVIO_SEM_LASTRO: "Norma citada fora do acervo",
 }
 
 # Limites do esquema: mais itens que isso não é parecer, é laço de repetição
@@ -201,7 +217,7 @@ class EvidenciaVerificada(BaseModel):
 
 
 class DesvioVerificado(BaseModel):
-    tipo: Literal["NAO_CONFORMIDADE", "LACUNA", "CITACAO_INEXISTENTE"]
+    tipo: Literal["NAO_CONFORMIDADE", "LACUNA", "CITACAO_INEXISTENTE", "NORMA_FORA_DE_VIGENCIA", "NORMA_CITADA_AUSENTE"]
     descricao: str
     arquivo: Optional[str] = None
     pagina: Optional[int] = None
@@ -237,6 +253,13 @@ class ParecerVerificado(BaseModel):
     ajustes: List[str] = Field(default_factory=list)
     # Normas citadas na pergunta e ausentes do contexto (guarda-corpo BUG-PRM-2).
     referencias_nao_evidenciadas: List[str] = Field(default_factory=list)
+    # Diferencial #2: a data de referência e a situação de cada documento do
+    # contexto (`ContextoVigencia.como_dict`). None quando a consulta não passou
+    # pela verificação (abstenção, tabular) e nos pareceres anteriores a ela.
+    vigencia: Optional[Dict[str, Any]] = None
+    # Diferencial #5: as normas que a auditoria tinha como documento próprio na
+    # consulta (`NormasDoAcervo.como_dict`). A reexecução confere contra estas.
+    normas_do_acervo: Optional[Dict[str, Any]] = None
     origem: Literal["modelo", "sistema"] = "modelo"
 
 
@@ -494,16 +517,90 @@ def _citacao_inexistente_procede(desvio: DesvioModelo, pergunta: str) -> bool:
     return not citados or bool(citados & _numeros_de_referencia(" ".join(refs)))
 
 
+def _desvio_sem_lastro(c, normas: NormasDoAcervo, paginas: List[int]) -> DesvioVerificado:
+    """
+    O desvio "norma citada fora do acervo" (diferencial #5). O trecho é a própria
+    citação ("Lei nº 14.133/2021"), localizada DENTRO do fundamento que a contém,
+    página por página do fundamento: é o que o leitor de PDF destaca, com o motivo.
+
+    Procurar no documento inteiro destacava a primeira ocorrência da lei — no
+    contrato do corpus, o cabeçalho da página 1, e não a cláusula da garantia, na
+    2, em que o parecer se apoiava (validação ao vivo, 18/11/2026).
+    """
+    descricao = descrever_sem_lastro(c, normas.com_recorte)
+    loc, arquivo, pagina = Localizacao(situacao="nao_localizado"), c.arquivo, c.pagina
+    for pg in (paginas or [c.pagina]):
+        restrito = [TrechoContexto(arquivo=c.arquivo, conteudo=c.fundamento or c.citacao, pagina_inicial=pg, pagina_final=pg)]
+        achado = localizar_citacao(c.citacao, c.arquivo, pg, restrito)
+        if achado[0].situacao in ("conferido", "local_corrigido"):
+            loc, arquivo, pagina = achado
+            if loc.coordenadas:  # a página em que a citação de fato está desenhada
+                break
+    if loc.situacao not in ("conferido", "local_corrigido"):
+        # Citação curta demais para localizar ("Portaria nº 5"): o achado vale, sem destaque.
+        return DesvioVerificado(
+            tipo=TIPO_DESVIO_SEM_LASTRO, descricao=descricao, arquivo=c.arquivo, pagina=c.pagina,
+            verificacao=Localizacao(situacao="sem_trecho", arquivo_declarado=c.arquivo), origem="sistema",
+        )
+    return DesvioVerificado(
+        tipo=TIPO_DESVIO_SEM_LASTRO, descricao=descricao, arquivo=arquivo or c.arquivo, pagina=pagina,
+        trecho_citado=c.citacao, verificacao=loc, origem="sistema",
+    )
+
+
+# Desvio do modelo que fala da vigência do documento (revogação, prazo vencido,
+# norma que ainda não vigorava): é o assunto do achado do sistema.
+_RE_DESVIO_DE_VIGENCIA = re.compile(
+    r"revog|fora\s+de\s+vigor|n[ãa]o\s+(?:est[áa]|estava|esta)\s+(?:mais\s+)?em\s+vigor|vig[êe]ncia\s+"
+    r"(?:encerrad|expirad|vencid)|vencid|expirad|ainda\s+n[ãa]o\s+(?:vigor|estava\s+em\s+vigor|vigente)",
+    re.IGNORECASE,
+)
+
+
+def _desvio_de_vigencia(item: ItemVigencia, ref, contexto: List[TrechoContexto]) -> DesvioVerificado:
+    """
+    O desvio "norma fora de vigência" que o sistema acrescenta (diferencial #2).
+
+    Quando o documento traz a frase que evidencia a situação ("Revogada pela
+    Resolução CFC nº 1.599/2020, publicada em 15 de março de 2020"), ela é
+    conferida e localizada na página como qualquer outra citação — o que dá ao
+    desvio as coordenadas para o leitor de PDF destacá-lo com o motivo (§1,
+    comportamento 2). Sem a frase no contexto, o desvio fica sem trecho, e o
+    markdown diz só em que arquivo.
+    """
+    descricao = descrever(item, ref)
+    if not item.trecho:
+        return DesvioVerificado(
+            tipo=TIPO_DESVIO_VIGENCIA, descricao=descricao, arquivo=item.arquivo,
+            verificacao=Localizacao(situacao="sem_trecho", arquivo_declarado=item.arquivo),
+            origem="sistema",
+        )
+    loc, arquivo, pagina = localizar_citacao(item.trecho, item.arquivo, None, contexto)
+    if loc.situacao == "local_corrigido":
+        # Ninguém declarou página, então não há o que corrigir: o trecho foi achado.
+        loc = loc.model_copy(update={"situacao": "conferido", "pagina_declarada": None})
+    return DesvioVerificado(
+        tipo=TIPO_DESVIO_VIGENCIA, descricao=descricao, arquivo=arquivo or item.arquivo, pagina=pagina,
+        trecho_citado=item.trecho, verificacao=loc, origem="sistema",
+    )
+
+
 def verificar_parecer(
     modelo: ParecerModelo,
     contexto: List[TrechoContexto],
     referencias_nao_evidenciadas: Optional[List[str]] = None,
     pergunta: Optional[str] = None,
+    vigencia: Optional[ContextoVigencia] = None,
+    normas: Optional[NormasDoAcervo] = None,
 ) -> ParecerVerificado:
     """
     Confere o parecer do modelo contra o contexto e aplica as regras dos 3
     estados. `pergunta` (quando informada) serve para descartar "citação
-    inexistente" de norma que a pergunta não cita.
+    inexistente" de norma que a pergunta não cita. `vigencia` (diferencial #2)
+    acrescenta, em código, o desvio de cada norma fora de vigência na data de
+    referência e o aviso do que só merece nota — quer o modelo lembre ou não.
+    `normas` (diferencial #5) acrescenta o desvio de cada norma que o fundamento
+    conferido cita e que a auditoria não tem.
     """
     refs = list(referencias_nao_evidenciadas or [])
     ajustes: List[str] = []
@@ -571,6 +668,70 @@ def verificar_parecer(
             ))
             ajustes.append(f"Desvios Materiais: o sistema registrou a citação inexistente \"{ref}\", que o modelo não apontou.")
 
+    # Diferencial #2: vigência na data de referência, decidida em código.
+    revogadoras = []  # normas que revogaram um documento em foco: o desvio de vigência já fala delas
+    if vigencia is not None and vigencia.erro:
+        ajustes.append(
+            f"Vigência NÃO conferida: a verificação falhou ({vigencia.erro}). Nada neste parecer "
+            "garante que as normas citadas estavam em vigor na data da transação."
+        )
+    elif vigencia is not None:
+        # Só o documento de que o parecer trata ganha desvio ou aviso: o que entrou
+        # no contexto por acaso fica registrado como conferido, e só.
+        vigencia = deepcopy(vigencia)
+        data_ref = vigencia.referencia
+        citados = {e.arquivo for e in base} | {d.arquivo for d in desvios if d.arquivo}
+        notas: List[str] = []
+        achados_do_parecer: List[DesvioVerificado] = []
+        for item in vigencia.itens:
+            item.em_foco = trata_do_documento(item, citados, pergunta)
+            if not item.em_foco:
+                continue
+            if e_desvio(item, data_ref):
+                achados_do_parecer.append(_desvio_de_vigencia(item, data_ref, contexto))
+                if item.situacao == REVOGADO:
+                    revogadoras.append(chave_norma(item.revogado_por))
+                notas.append(f"Vigência: o parecer trata de \"{item.arquivo}\", que não estava em vigor na data de "
+                             f"referência — {item.motivo}. Leia a conclusão com essa ressalva (ver Desvios Materiais).")
+            elif e_aviso(item, data_ref):
+                notas.append(descrever(item, data_ref, como_aviso=True))
+        if notas:
+            ajustes.append(f"Vigência conferida na data de referência {data_ref.descricao()}."
+                           + (f" Atenção: {vigencia.nota}." if vigencia.nota else ""))
+            ajustes.extend(notas)
+        # O prompt manda o modelo não repetir o achado de vigência, e o 8B repete
+        # (validação ao vivo, 17/11/2026: "não estava em vigor, pois foi revogada
+        # pela…" ao lado do desvio do sistema). O do modelo sobre a vigência do
+        # MESMO arquivo é substituído pelo do sistema, que tem a data de referência
+        # e o trecho conferido; qualquer outro desvio dele sobre o arquivo fica.
+        for achado in achados_do_parecer:
+            repetidos = [
+                d for d in desvios
+                if d.origem == "modelo" and d.arquivo and _mesmo_arquivo(d.arquivo, achado.arquivo or "")
+                and _RE_DESVIO_DE_VIGENCIA.search(d.descricao)
+            ]
+            for d in repetidos:
+                desvios.remove(d)
+                ajustes.append(
+                    f"Desvios Materiais: o desvio que o modelo apontou sobre a vigência de \"{achado.arquivo}\" "
+                    f"(\"{_encurtar(d.descricao, 120)}\") coincide com o achado do sistema e foi substituído por ele."
+                )
+        desvios.extend(achados_do_parecer)
+
+    # Diferencial #5 (fatia determinística): o fundamento conferido remete a uma
+    # norma que a auditoria não tem. Só trecho que o código achou no documento.
+    if normas is not None and normas.erro:
+        ajustes.append(f"Normas citadas NÃO conferidas contra o acervo: o registro de normas falhou ({normas.erro}).")
+    elif normas is not None:
+        fundamentos = [
+            (e.arquivo, e.pagina, e.verificacao.trecho_localizado or e.trecho_citado)
+            for e in base if e.verificacao.situacao in ("conferido", "local_corrigido")
+        ]
+        ja_apontadas = [chave_norma(r) for r in refs] + revogadoras
+        paginas_do_fundamento = {(e.arquivo, e.pagina): list(e.verificacao.paginas or []) for e in base}
+        for c in citacoes_sem_lastro(fundamentos, normas, ja_apontadas):
+            desvios.append(_desvio_sem_lastro(c, normas, paginas_do_fundamento.get((c.arquivo, c.pagina), [])))
+
     conferidas = [e for e in base if e.verificacao.situacao in ("conferido", "local_corrigido")]
     nao_localizadas = [e for e in base if e.verificacao.situacao == "nao_localizado"]
     nao_localizadas += [d for d in desvios if d.verificacao.situacao == "nao_localizado"]
@@ -609,7 +770,9 @@ def verificar_parecer(
         estado=estado, estado_declarado=estado_decl,
         parecer=modelo.parecer.strip(), lacuna=lacuna,
         base_normativa=base, desvios_materiais=desvios, relacao_evidencias=relacao,
-        ajustes=ajustes, referencias_nao_evidenciadas=refs, origem="modelo",
+        ajustes=ajustes, referencias_nao_evidenciadas=refs,
+        vigencia=vigencia.como_dict() if vigencia is not None else None,
+        normas_do_acervo=normas.como_dict() if normas is not None else None, origem="modelo",
     )
 
 
@@ -897,6 +1060,8 @@ def finalizar_sintese(
     aviso_corte: str = "",
     metadados: Optional[Dict[str, Any]] = None,
     pergunta: Optional[str] = None,
+    vigencia: Optional[ContextoVigencia] = None,
+    normas: Optional[NormasDoAcervo] = None,
 ) -> ResultadoSintese:
     """Interpreta, confere e renderiza a saída do modelo. Determinística: mesma saída → mesmo parecer."""
     modelo, aviso = interpretar_saida(bruto)
@@ -906,7 +1071,7 @@ def finalizar_sintese(
         markdown = f"{texto}\n\n> **Verificação automática:** {aviso} Nada neste texto foi conferido contra os documentos."
         return ResultadoSintese(markdown + (aviso_corte if cortada else ""), None, bruto, cortada, metadados or {})
 
-    parecer = verificar_parecer(modelo, contexto, referencias_nao_evidenciadas, pergunta)
+    parecer = verificar_parecer(modelo, contexto, referencias_nao_evidenciadas, pergunta, vigencia, normas)
     if aviso:
         parecer.ajustes.insert(0, aviso)
     markdown = renderizar_markdown(parecer) + (aviso_corte if cortada else "")
@@ -921,12 +1086,14 @@ def sintetizar(
     aviso_corte: str = "",
     formato: Optional[Dict[str, Any]] = None,
     pergunta: Optional[str] = None,
+    vigencia: Optional[ContextoVigencia] = None,
+    normas: Optional[NormasDoAcervo] = None,
 ) -> ResultadoSintese:
     """Chamada síncrona ao modelo com saída restrita ao esquema, já conferida e renderizada."""
     resposta = llm.invoke(mensagens, format=formato or SCHEMA_PARECER)
     bruto = resposta.content if hasattr(resposta, "content") else str(resposta)
     meta = _metadados(resposta)
     return finalizar_sintese(bruto, meta.get("done_reason") == "length", contexto,
-                             referencias_nao_evidenciadas, aviso_corte, meta, pergunta)
+                             referencias_nao_evidenciadas, aviso_corte, meta, pergunta, vigencia, normas)
 
 

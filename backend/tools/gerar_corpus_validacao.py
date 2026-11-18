@@ -128,10 +128,29 @@ RESOLUCAO_REVOGADA = [
     "Art. 3º Esta Resolução entra em vigor em 1º de janeiro de 2010.",
 ]
 
+# A norma que revogou a anterior (diferencial #2). O art. 4º so existe aqui: e o
+# que permite saber, na resposta, QUAL das duas versoes sustentou a conclusao.
+RESOLUCAO_SUCESSORA = [
+    "RESOLUÇÃO CFC Nº 1.599/2020",
+    "Aprova a NBC TA 200 (R1) - Objetivos Gerais do Auditor Independente e revoga a Resolução "
+    "CFC nº 1.203/2009. Publicada em 15 de março de 2020.",
+    "Art. 1º Fica aprovada a NBC TA 200 (R1), que trata dos objetivos gerais do auditor "
+    "independente na condução da auditoria de demonstrações contábeis e dos fundamentos da "
+    "opinião a ser emitida.",
+    "Art. 2º O auditor deve planejar e executar a auditoria com ceticismo profissional, "
+    "reconhecendo que podem existir circunstâncias que façam com que as demonstrações "
+    "contábeis contenham distorção relevante.",
+    "Art. 4º O auditor deve documentar, nos papéis de trabalho, a avaliação dos riscos de "
+    "distorção relevante decorrentes de fraude, com a descrição dos procedimentos adicionais "
+    "aplicados a cada risco identificado.",
+    "Art. 5º Esta Resolução entra em vigor em 1º de abril de 2020.",
+]
+
 CORPUS = {
     "EDITAL_PREGAO_12_2024.pdf": EDITAL,
     "CONTRATO_045_2024.pdf": CONTRATO,
     "RESOLUCAO_CFC_1203_2009.pdf": RESOLUCAO_REVOGADA,
+    "RESOLUCAO_CFC_1599_2020.pdf": RESOLUCAO_SUCESSORA,
 }
 
 # Valor esperado de cada metadado, por arquivo. Campos ausentes nao sao checados.
@@ -156,6 +175,15 @@ GABARITO = {
         "tipo_documento": "resolucao",
         "status_vigencia": "revogado",
         "revogado_por": "Resolução CFC nº 1.599/2020",
+        "data_revogacao": "2020-03-15",
+        "vigencia_inicio": "2010-01-01",
+    },
+    "RESOLUCAO_CFC_1599_2020.pdf": {
+        "tipo_documento": "resolucao",
+        "status_vigencia": "vigente",
+        "revogado_por": "",
+        "data_publicacao": "2020-03-15",
+        "vigencia_inicio": "2020-04-01",
     },
 }
 

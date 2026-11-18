@@ -113,7 +113,12 @@ export interface EvidenciaVerificada {
 }
 
 export interface DesvioVerificado {
-  tipo: "NAO_CONFORMIDADE" | "LACUNA" | "CITACAO_INEXISTENTE";
+  /**
+   * Só o sistema emite os dois últimos: `NORMA_FORA_DE_VIGENCIA` (diferencial #2 — revogada, vencida ou ainda não
+   * vigente na data de referência) e `NORMA_CITADA_AUSENTE` (diferencial #5 — o fundamento remete a uma norma que a
+   * auditoria não tem).
+   */
+  tipo: "NAO_CONFORMIDADE" | "LACUNA" | "CITACAO_INEXISTENTE" | "NORMA_FORA_DE_VIGENCIA" | "NORMA_CITADA_AUSENTE";
   descricao: string;
   arquivo?: string | null;
   pagina?: number | null;
@@ -136,7 +141,31 @@ export interface ParecerEstruturado {
   /** Cada correção que o backend fez sobre o que o modelo disse. */
   ajustes: string[];
   referencias_nao_evidenciadas: string[];
+  /** Diferencial #2: a data de referência e a situação de cada documento do contexto. `null` fora da verificação. */
+  vigencia?: VigenciaDoParecer | null;
   origem: "modelo" | "sistema";
+}
+
+export type SituacaoVigencia = "vigente" | "revogado" | "encerrado" | "ainda_nao_vigente" | "indeterminado";
+
+export interface VigenciaDoParecer {
+  /** AAAA-MM-DD. */
+  data_referencia: string;
+  /** De onde veio a data: a pergunta, o cliente ou `hoje` (ninguém informou a data da transação). */
+  origem: "pergunta" | "parametro" | "hoje";
+  nota: string;
+  itens: {
+    arquivo: string;
+    situacao: SituacaoVigencia;
+    motivo: string;
+    revogado_por: string;
+    /** O arquivo do acervo que é a norma que a revogou, quando está lá. */
+    sucessora?: string | null;
+  }[];
+  /** Normas em vigor trazidas ao contexto no lugar da revogada. */
+  versoes: { substitui: string; em_vigor: string; trechos_trazidos: number }[];
+  /** A verificação falhou: a vigência NÃO foi conferida. */
+  erro?: string;
 }
 
 /** O que chega no fim do stream além das fontes e do ID do dossiê. */

@@ -1,6 +1,56 @@
-import type { Audit, AuditMessage, AuditMeta } from "@/types/audit";
+import type { Audit, AuditMessage, AuditMeta, ConversaMeta } from "@/types/audit";
+import { tituloDaConversa } from "@/utils/tituloDaConversa";
 import { fileService } from "./fileService";
 import { dirService } from "./dirService";
+
+/** Como `conversas.json` guarda cada conversa (datas em ISO). */
+interface ConversaGravada {
+  id: string;
+  titulo: string;
+  criada: string;
+  atualizada: string;
+}
+
+const lerConversa = (c: ConversaGravada): ConversaMeta => ({
+  id: c.id,
+  titulo: c.titulo,
+  criada: new Date(c.criada),
+  atualizada: new Date(c.atualizada),
+});
+
+const gravarConversa = (c: ConversaMeta): ConversaGravada => ({
+  id: c.id,
+  titulo: c.titulo,
+  criada: c.criada.toISOString(),
+  atualizada: c.atualizada.toISOString(),
+});
+
+/** Mais recente primeiro. */
+export const ordenarConversas = (conversas: ConversaMeta[]) =>
+  [...conversas].sort((a, b) => b.atualizada.getTime() - a.atualizada.getTime());
+
+const lerIndice = async (auditId: string): Promise<ConversaMeta[]> => {
+  const dados: ConversaGravada[] = JSON.parse(await fileService.read(await dirService.conversasIndicePath(auditId)));
+  return ordenarConversas(dados.map(lerConversa));
+};
+
+const gravarIndice = async (auditId: string, conversas: ConversaMeta[]) => {
+  await fileService.write(
+    await dirService.conversasIndicePath(auditId),
+    JSON.stringify(conversas.map(gravarConversa)),
+  );
+};
+
+const lerMeta = async (auditId: string): Promise<AuditMeta> => {
+  const data = JSON.parse(await fileService.read(await dirService.auditMetaPath(auditId)));
+  return {
+    id: data.id,
+    name: data.name,
+    docs: data.docs,
+    date: new Date(data.date),
+    conversas: await lerIndice(auditId),
+  };
+};
 
 export const auditService = {
   /** Nome do usuário local, gravado em `general.json` na primeira execução. */
@@ -15,41 +65,91 @@ export const auditService = {
     const general = JSON.parse(
       await fileService.read(await dirService.generalDataPath()),
     );
+    return Promise.all((general.audits as string[]).map(lerMeta));
+  },
 
-    return Promise.all(
-      general.audits.map(async (id: string) => {
-        const data = JSON.parse(await fileService.read(await dirService.auditMetaPath(id)))
-        return {
-          date: new Date(data.date),
-          docs: data.docs,
-          id: data.id,
-          name: data.name
-        } as AuditMeta
-      }),
+  /**
+   * A auditoria com a conversa `conversaId` aberta. Sem `conversaId` (ou com
+   * uma que não existe mais), abre a tela de conversa nova.
+   */
+  async getAudit(auditId: string, conversaId?: string): Promise<Audit> {
+    const meta = await lerMeta(auditId);
+    const docs = JSON.parse(await fileService.read(await dirService.auditDocsPath(auditId)));
+
+    const existe = conversaId && meta.conversas.some((c) => c.id === conversaId);
+    const contents: AuditMessage[] = existe
+      ? JSON.parse(await fileService.read(await dirService.conversaPath(auditId, conversaId)))
+      : [];
+
+    return { meta, docs, contents, ...(existe ? { conversaId } : {}) };
+  },
+
+  /** As mensagens de cada conversa da auditoria, por id (registro de consultas). */
+  async todasAsMensagens(auditId: string): Promise<Map<string, AuditMessage[]>> {
+    const conversas = await lerIndice(auditId);
+    const pares = await Promise.all(
+      conversas.map(
+        async (c) =>
+          [c.id, JSON.parse(await fileService.read(await dirService.conversaPath(auditId, c.id)))] as [
+            string,
+            AuditMessage[],
+          ],
+      ),
     );
+    return new Map(pares);
   },
 
-  async getAudit(auditId: string): Promise<Audit> {
-    const metaPath = await dirService.auditMetaPath(auditId);
-    const docsPath = await dirService.auditDocsPath(auditId);
-    const contPath = await dirService.auditContPath(auditId);
+  /**
+   * Cria a conversa a partir da primeira pergunta (que vira o título) e devolve
+   * o índice atualizado. A conversa nasce vazia; a pergunta é gravada por
+   * `logContent`, como as demais.
+   */
+  async criarConversa(auditId: string, primeiraPergunta: string): Promise<{ conversa: ConversaMeta; conversas: ConversaMeta[] }> {
+    const agora = new Date();
+    const conversa: ConversaMeta = {
+      id: crypto.randomUUID(),
+      titulo: tituloDaConversa([{ role: "user", content: primeiraPergunta }]),
+      criada: agora,
+      atualizada: agora,
+    };
 
-    let meta = JSON.parse(await fileService.read(metaPath));
-    meta = {...meta, date: new Date(meta.date)};
+    await dirService.mkdir(await dirService.conversasDir(auditId));
+    await fileService.write(await dirService.conversaPath(auditId, conversa.id), "[]");
 
-    return {
-      meta: meta,
-      docs: JSON.parse(await fileService.read(docsPath)),
-      contents: JSON.parse(await fileService.read(contPath))
-    }
+    const conversas = ordenarConversas([conversa, ...(await lerIndice(auditId))]);
+    await gravarIndice(auditId, conversas);
+    return { conversa, conversas };
   },
 
-  async logContent(auditId: string, msg: AuditMessage): Promise<void> {
-    const contPath = await dirService.auditContPath(auditId);
-    
-    let content = JSON.parse(await fileService.read(contPath));
+  /** Grava a mensagem na conversa e a marca como a mais recente da auditoria. */
+  async logContent(auditId: string, conversaId: string, msg: AuditMessage): Promise<ConversaMeta[]> {
+    const contPath = await dirService.conversaPath(auditId, conversaId);
+    const content: AuditMessage[] = JSON.parse(await fileService.read(contPath));
     content.push(msg);
-
     await fileService.write(contPath, JSON.stringify(content));
-  }
+
+    const agora = new Date();
+    const conversas = ordenarConversas(
+      (await lerIndice(auditId)).map((c) => (c.id === conversaId ? { ...c, atualizada: agora } : c)),
+    );
+    await gravarIndice(auditId, conversas);
+    return conversas;
+  },
+
+  /** Apaga uma conversa. O acervo e as outras conversas da auditoria ficam. */
+  async excluirConversa(auditId: string, conversaId: string): Promise<ConversaMeta[]> {
+    const conversas = (await lerIndice(auditId)).filter((c) => c.id !== conversaId);
+    await gravarIndice(auditId, conversas);
+    await dirService.rmConversa(auditId, conversaId);
+    return conversas;
+  },
+
+  /** Tira a auditoria da lista e apaga a pasta (acervo e todas as conversas). */
+  async excluirAuditoria(auditId: string): Promise<void> {
+    const generalDataPath = await dirService.generalDataPath();
+    const general = JSON.parse(await fileService.read(generalDataPath));
+    general.audits = (general.audits as string[]).filter((a) => a !== auditId);
+    await fileService.write(generalDataPath, JSON.stringify(general));
+    await dirService.rmAuditDir(auditId);
+  },
 };

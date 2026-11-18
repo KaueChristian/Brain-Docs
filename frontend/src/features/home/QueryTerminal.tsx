@@ -4,15 +4,13 @@ import { ArrowDown, PanelLeftOpen, Trash2 } from "lucide-react";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import type { AuditMessage, FonteConsultada } from "@/types/audit";
+import type { AuditMessage, ConversaMeta, FonteConsultada } from "@/types/audit";
 import { auditService } from "@/services/auditService";
-import { dirService } from "@/services/dirService";
 import { useCurrentAudit } from "@/context/CurrentAuditContext";
 import { useAuditsResumed } from "@/context/AuditsResumedContext";
 import { useSidebar } from "@/context/SidebarContext";
 import { useVisualizador } from "@/context/visualizadorContext";
 import { chaveDoParecer, marcacoesDoParecer, primeiraComDestaque } from "@/features/visualizador/marcacoes";
-import { fileService } from "@/services/fileService";
 import { API_BASE_URL, apiService, type ParecerEstruturado } from "@/services/apiService";
 import { useStatusBackend, type StatusBackend } from "@/hooks/useStatusBackend";
 import { useUsuario } from "@/hooks/useUsuario";
@@ -43,16 +41,16 @@ export const QueryTerminal = () => {
   const { abrirMarcacao } = useVisualizador();
 
   const [inputMessage, setInputMessage] = useState("");
-  // Auditoria que está esperando um parecer. Guardar o id (e não só um
-  // booleano) impede que a resposta em construção apareça dentro de outra
-  // auditoria aberta no meio da espera.
-  const [chatAuditId, setChatAuditId] = useState<string>();
+  // Conversa que está esperando um parecer (`chaveDaConversa`). Guardar qual
+  // (e não só um booleano) impede que a resposta em construção apareça dentro
+  // de outra conversa aberta no meio da espera.
+  const [chatChave, setChatChave] = useState<string>();
   const [streamText, setStreamText] = useState("");
   const [trilha, setTrilha] = useState<EtapaViva[]>([]);
   const [noFim, setNoFim] = useState(true);
   // Parecer que acabou de ser emitido: ele assume o lugar da resposta que
   // estava sendo escrita sem repetir a animação de entrada (ver `CartaoParecer`).
-  const [recemEmitida, setRecemEmitida] = useState<{ auditId: string; idx: number }>();
+  const [recemEmitida, setRecemEmitida] = useState<{ chave: string; idx: number }>();
 
   const abortRef = useRef<AbortController>(undefined);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -61,34 +59,43 @@ export const QueryTerminal = () => {
   const noFimRef = useRef(true);
 
   const auditId = currentAudit?.meta.id;
+  const conversaId = currentAudit?.conversaId;
+  const conversa = currentAudit?.meta.conversas.find((c) => c.id === conversaId);
+  const chaveNaTela = auditId ? chaveDaConversa(auditId, conversaId) : undefined;
   const mensagens = currentAudit?.contents ?? [];
-  const isChatting = chatAuditId !== undefined;
-  const conversandoAqui = isChatting && chatAuditId === auditId;
+  const isChatting = chatChave !== undefined;
+  const conversandoAqui = isChatting && chatChave === chaveNaTela;
 
-  // A auditoria que está na tela AGORA, para o fim de uma consulta (que pode
-  // terminar depois de o usuário trocar de auditoria) saber se ainda é a dela.
-  const auditIdNaTela = useRef(auditId);
+  // A conversa que está na tela AGORA, para o fim de uma consulta (que pode
+  // terminar depois de o usuário trocar de conversa) saber se ainda é a dela.
+  const chaveNaTelaRef = useRef(chaveNaTela);
   useEffect(() => {
-    auditIdNaTela.current = auditId;
-  }, [auditId]);
+    chaveNaTelaRef.current = chaveNaTela;
+  }, [chaveNaTela]);
 
-  const anexar = (id: string, msg: AuditMessage) =>
+  const anexar = (id: string, conv: string, msg: AuditMessage) =>
     setCurrentAudit((atual) =>
-      atual?.meta.id === id ? { ...atual, contents: [...atual.contents, msg] } : atual,
+      atual?.meta.id === id && atual.conversaId === conv ? { ...atual, contents: [...atual.contents, msg] } : atual,
     );
+
+  /** A lista de conversas da auditoria mudou no disco: reflete na barra e na tela. */
+  const atualizarConversas = (id: string, conversas: ConversaMeta[]) => {
+    setAuditsResumed((lista) => lista.map((a) => (a.id === id ? { ...a, conversas } : a)));
+    setCurrentAudit((atual) => (atual?.meta.id === id ? { ...atual, meta: { ...atual.meta, conversas } } : atual));
+  };
 
   const rolarParaFim = (comportamento: ScrollBehavior = "auto") => {
     const el = rolagemRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: comportamento });
   };
 
-  // Ao abrir uma auditoria: começa no fim da conversa, com o campo em foco.
+  // Ao abrir uma conversa: começa no fim, com o campo em foco.
   useLayoutEffect(() => {
     noFimRef.current = true;
     setNoFim(true);
     rolarParaFim();
     textareaRef.current?.focus();
-  }, [auditId]);
+  }, [chaveNaTela]);
 
   // Qualquer crescimento do conteúdo (mensagem nova, texto do parecer sendo
   // revelado, trilha que ganha uma etapa) mantém o fim à vista — a menos que o
@@ -122,7 +129,7 @@ export const QueryTerminal = () => {
     const controle = new AbortController();
     abortRef.current = controle;
 
-    setChatAuditId(id);
+    setChatChave(chaveDaConversa(id, audit.conversaId));
     setInputMessage("");
     setTrilha([]);
     setStreamText("");
@@ -131,14 +138,32 @@ export const QueryTerminal = () => {
     let trilhaAtual: EtapaViva[] = [];
     let fontes: FonteConsultada[] = [];
 
+    // Numa conversa nova, a primeira pergunta cria a conversa (e lhe dá o
+    // título). Ela usa o mesmo acervo da auditoria, mas começa sem histórico.
+    let conv = audit.conversaId;
+
     try {
+      if (!conv) {
+        const { conversa: nova, conversas } = await auditService.criarConversa(id, trimmedMessage);
+        conv = nova.id;
+        const aindaNaTela = chaveNaTelaRef.current === chaveDaConversa(id, undefined);
+        setChatChave(chaveDaConversa(id, conv));
+        setCurrentAudit((atual) =>
+          atual?.meta.id === id && !atual.conversaId
+            ? { ...atual, conversaId: nova.id, contents: [], meta: { ...atual.meta, conversas } }
+            : atual,
+        );
+        setAuditsResumed((lista) => lista.map((a) => (a.id === id ? { ...a, conversas } : a)));
+        if (aindaNaTela) navigate(`/app/${id}/${nova.id}`, { replace: true });
+      }
+
       const userMsg: AuditMessage = {
         role: "user",
         content: trimmedMessage,
       };
 
-      anexar(id, userMsg);
-      await auditService.logContent(id, userMsg);
+      anexar(id, conv, userMsg);
+      atualizarConversas(id, await auditService.logContent(id, conv, userMsg));
 
       // CTX-2 (Etapa 3): a conversa ANTERIOR, sem a pergunta atual — ela vai em
       // `question`; antes ia nos dois lugares (§6). O backend também limita o
@@ -178,61 +203,64 @@ export const QueryTerminal = () => {
         ...(parecer ? { parecer } : {}),
       };
 
-      await auditService.logContent(id, aiResponse);
+      atualizarConversas(id, await auditService.logContent(id, conv, aiResponse));
       const idx = audit.contents.length + 1;
-      setRecemEmitida({ auditId: id, idx });
-      anexar(id, aiResponse);
+      const chave = chaveDaConversa(id, conv);
+      setRecemEmitida({ chave, idx });
+      anexar(id, conv, aiResponse);
 
       // Etapa 4 (rastreabilidade visual): o parecer chega e o leitor abre sozinho
       // no primeiro trecho conferido, na página certa e com o destaque. Só o
       // parecer FINAL faz isso — o rascunho do streaming ainda não foi conferido,
       // e a página que o modelo declara lá pode mudar na conferência.
-      if (parecer && auditIdNaTela.current === id) {
-        const marcacoes = marcacoesDoParecer(parecer, chaveDoParecer(id, idx));
+      if (parecer && chaveNaTelaRef.current === chave) {
+        const marcacoes = marcacoesDoParecer(parecer, chaveDoParecer(chave, idx));
         const primeira = primeiraComDestaque(marcacoes);
         if (primeira) abrirMarcacao(marcacoes, primeira.id);
       }
     } catch (error: unknown) {
-      if (controle.signal.aborted) {
-        anexar(id, {
-          role: "aviso",
-          content: "consulta interrompida — nenhum parecer foi emitido",
-        });
-      } else {
-        anexar(id, { role: "error", content: mensagemDeErro(error) });
-      }
+      // Notas da tela, nunca gravadas. Se a falha veio antes de a conversa
+      // existir, ela aparece na conversa nova que continua aberta.
+      const nota: AuditMessage = controle.signal.aborted
+        ? { role: "aviso", content: "consulta interrompida — nenhum parecer foi emitido" }
+        : { role: "error", content: mensagemDeErro(error) };
+      if (conv) anexar(id, conv, nota);
+      else
+        setCurrentAudit((atual) =>
+          atual?.meta.id === id && !atual.conversaId ? { ...atual, contents: [...atual.contents, nota] } : atual,
+        );
     } finally {
       abortRef.current = undefined;
-      setChatAuditId(undefined);
+      setChatChave(undefined);
       setStreamText("");
       setTrilha([]);
     }
   };
 
-  const excluirAuditoria = async () => {
-    if (!currentAudit) return;
+  /** Apaga a conversa aberta. O acervo e as outras conversas da auditoria ficam. */
+  const excluirConversa = async () => {
+    if (!currentAudit?.conversaId) return;
     const id = currentAudit.meta.id;
+    const conv = currentAudit.conversaId;
 
-    if (chatAuditId === id) abortRef.current?.abort();
+    if (chatChave === chaveDaConversa(id, conv)) abortRef.current?.abort();
 
-    const generalDataPath = await dirService.generalDataPath();
-    const general = JSON.parse(await fileService.read(generalDataPath));
-
-    general.audits = general.audits.filter((a: string) => a != id);
-    await fileService.write(generalDataPath, JSON.stringify(general));
-
-    // Antes a auditoria excluída continuava na lista lateral, e a URL
-    // continuava apontando para ela.
-    setAuditsResumed((lista) => lista.filter((a) => a.id !== id));
-    setCurrentAudit(undefined);
-    navigate("/app");
-    dirService.rmAuditDir(id);
+    const conversas = await auditService.excluirConversa(id, conv);
+    setAuditsResumed((lista) => lista.map((a) => (a.id === id ? { ...a, conversas } : a)));
+    // Volta para uma conversa nova da mesma auditoria.
+    setCurrentAudit((atual) =>
+      atual?.meta.id === id
+        ? { ...atual, conversaId: undefined, contents: [], meta: { ...atual.meta, conversas } }
+        : atual,
+    );
+    navigate(`/app/${id}`);
   };
 
   const secao = currentAudit && {
     docs: String(currentAudit.docs.length).padStart(2, "0"),
     nome: currentAudit.meta.name,
-    criada: dataDaSessao(currentAudit.meta.date),
+    // Numa conversa nova, ainda sem pergunta, não há nota de início.
+    iniciada: conversa ? dataDaSessao(conversa.criada) : undefined,
   };
 
   return (
@@ -260,7 +288,7 @@ export const QueryTerminal = () => {
             </h1>
             <div className="ml-auto flex shrink-0 items-center gap-0.5">
               <RegistroConsultas />
-              <ExcluirAuditoria key={auditId} onExcluir={excluirAuditoria} />
+              {conversaId && <ExcluirConversa key={chaveNaTela} onExcluir={excluirConversa} />}
             </div>
           </div>
 
@@ -306,13 +334,13 @@ export const QueryTerminal = () => {
               />
             ) : (
               <>
-                <NotaDeSessao>Auditoria criada · {secao?.criada}</NotaDeSessao>
+                {secao?.iniciada && <NotaDeSessao>Conversa iniciada · {secao.iniciada}</NotaDeSessao>}
 
                 {mensagens.map((msg, idx) => {
-                  const key = chaveDoParecer(auditId ?? "", idx);
+                  const key = chaveDoParecer(chaveNaTela ?? "", idx);
                   const ultima = idx === mensagens.length - 1 && !conversandoAqui;
                   const semEntrada =
-                    !!recemEmitida && recemEmitida.auditId === auditId && recemEmitida.idx === idx;
+                    !!recemEmitida && recemEmitida.chave === chaveNaTela && recemEmitida.idx === idx;
 
                   if (msg.role === "ai")
                     return (
@@ -379,7 +407,7 @@ const mensagemDeErro = (error: unknown) =>
 
 const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 
-/** "09 ago 2026 · 14:32": quando a auditoria foi criada. */
+/** "09 ago 2026 · 14:32": quando a conversa começou. */
 const dataDaSessao = (date: Date) => {
   const dia = String(date.getDate()).padStart(2, "0");
   const hora = date.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
@@ -445,10 +473,16 @@ const StatusMotor = ({
 };
 
 /**
- * Excluir apaga a conversa inteira do disco. Antes era um clique só, sem
- * confirmação, num botão vermelho ao lado do título.
+ * Identifica uma conversa entre todas as auditorias. Sem `conversaId` é a
+ * conversa nova (ainda não gravada) daquela auditoria.
  */
-const ExcluirAuditoria = ({ onExcluir }: { onExcluir: () => void }) => {
+const chaveDaConversa = (auditId: string, conversaId: string | undefined) => `${auditId}/${conversaId ?? "nova"}`;
+
+/**
+ * Excluir apaga a conversa aberta do disco, com confirmação. A auditoria (o
+ * acervo e as demais conversas) se exclui pela barra lateral.
+ */
+const ExcluirConversa = ({ onExcluir }: { onExcluir: () => void }) => {
   const [confirmando, setConfirmando] = useState(false);
 
   useEffect(() => {
@@ -464,8 +498,8 @@ const ExcluirAuditoria = ({ onExcluir }: { onExcluir: () => void }) => {
         variant="ghost"
         size="icon-sm"
         onClick={() => setConfirmando(true)}
-        title="Excluir auditoria"
-        aria-label="Excluir auditoria"
+        title="Excluir conversa"
+        aria-label="Excluir conversa"
         className="hover:bg-destructive/10 hover:text-destructive"
       >
         <Trash2 />
@@ -479,7 +513,7 @@ const ExcluirAuditoria = ({ onExcluir }: { onExcluir: () => void }) => {
       aria-label="Confirmar exclusão"
       className="flex items-center gap-1 rounded-md border border-destructive/30 bg-destructive/10 py-1 pr-1 pl-3 animate-surgir"
     >
-      <span className="text-[13px] text-destructive">Excluir a auditoria e a conversa?</span>
+      <span className="text-[13px] text-destructive">Excluir esta conversa?</span>
       <Button size="xs" variant="ghost" onClick={() => setConfirmando(false)} autoFocus>
         Cancelar
       </Button>

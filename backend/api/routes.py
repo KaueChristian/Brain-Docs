@@ -13,6 +13,11 @@ from data_processing.vector_ops import (
     invalidate_bm25_cache
 )
 from data_processing import ingest_control
+from data_processing.vigencia import (
+    ContextoVigencia, DataReferencia, aviso_de_contexto, data_de_referencia, e_desvio,
+)
+from data_processing.vigencia_acervo import aplicar_versao_vigente, avaliar_documentos_seguro, normas_do_acervo
+from data_processing.ceticismo import NormasDoAcervo
 from data_processing.document_ops import caminho_do_documento, remover_documento
 from data_processing.ingest_control import IngestCancelled, IngestEmAndamento
 from data_processing.token_utils import count_tokens
@@ -36,6 +41,7 @@ from data_processing.reproducibility import (
 from ai_engine.llm_client import get_llm, isolar_sintese, obter_digest_modelo
 from ai_engine.prompts import (
     ARQUIVO_CALCULO,
+    bloco_alerta_vigencia,
     detectar_referencias_nao_evidenciadas,
     get_semantic_system_prompt,
     get_hybrid_system_prompt,
@@ -71,7 +77,7 @@ router = APIRouter(
 )
 
 
-def montar_contexto(docs, sources, orcamento: Optional[int] = None):
+def montar_contexto(docs, sources, orcamento: Optional[int] = None, avisos: Optional[dict] = None):
     """
     Monta o bloco de contexto entregue ao LLM e devolve `(texto, fontes_usadas)`.
 
@@ -114,6 +120,10 @@ def montar_contexto(docs, sources, orcamento: Optional[int] = None):
         elif src.page is not None:
             cabecalho += f", Página: {src.page}"
         cabecalho += "]"
+        # Diferencial #2: o aviso de vigência fica colado ao documento, onde o modelo o lê ao citá-lo.
+        aviso = (avisos or {}).get(src.filename)
+        if aviso:
+            cabecalho += f"\n{aviso}"
 
         bloco = f"{cabecalho}\n{src.content}"
         custo = count_tokens(bloco) + 4  # separador entre blocos
@@ -591,30 +601,48 @@ class PromptSintese:
     contexto: List[TrechoContexto]
     refs: List[str]
     janela: dict = field(default_factory=dict)
+    # Diferencial #2: a vigência dos documentos que entraram no contexto, na data de referência.
+    vigencia: Optional[ContextoVigencia] = None
+    # Diferencial #5: as normas que a auditoria tem como documento próprio.
+    normas: Optional[NormasDoAcervo] = None
 
 
 def montar_prompt_sintese(destination: str, question: str, historico: List[ChatMessage], docs,
-                          pandas_answer: Optional[str] = None) -> PromptSintese:
+                          pandas_answer: Optional[str] = None,
+                          ref: Optional[DataReferencia] = None,
+                          escopo: Optional[set] = None,
+                          versoes: Optional[list] = None) -> PromptSintese:
     """
     Prompt de sistema da síntese, com o contexto documental cortado no
     orçamento CONTADO para esta consulta (CTX-1), e os trechos exatos que
     entraram — é contra eles que a verificação das citações confere (PRM-3).
+
+    Diferencial #2: a vigência é conferida na data de referência (`ref`; sem
+    ela, a que a pergunta ancora ou hoje) e o alerta, quando há, entra no
+    prompt. O orçamento conta o alerta dos documentos que PODEM entrar; o
+    prompt final leva só o dos que de fato entraram.
     """
     hibrido = destination == "HYBRID"
+    ref = ref or data_de_referencia(question)
+    previa = avaliar_documentos_seguro(docs, ref, escopo, versoes)
+    alerta_previa = bloco_alerta_vigencia(previa)
+    avisos = {i.arquivo: aviso_de_contexto(i, ref) for i in previa.itens if e_desvio(i, ref)}
     if hibrido:
-        sem_contexto = get_hybrid_system_prompt("", pandas_answer or "", pergunta=question)
+        sem_contexto = get_hybrid_system_prompt("", pandas_answer or "", pergunta=question, alerta_vigencia=alerta_previa)
     else:
-        sem_contexto = get_semantic_system_prompt("", pergunta=question)
+        sem_contexto = get_semantic_system_prompt("", pergunta=question, alerta_vigencia=alerta_previa)
     orcamento = orcamento_do_contexto(sem_contexto, historico, question)
 
-    context_str, sources = montar_contexto(docs, _fontes_dos_documentos(docs), orcamento=orcamento)
+    context_str, sources = montar_contexto(docs, _fontes_dos_documentos(docs), orcamento=orcamento, avisos=avisos)
     usados = list(docs[:len(sources)])  # `montar_contexto` corta um prefixo da lista
 
+    vigencia = avaliar_documentos_seguro(usados, ref, escopo, versoes)
+    alerta = bloco_alerta_vigencia(vigencia)
     if hibrido:
-        system_content = get_hybrid_system_prompt(context_str, pandas_answer or "", pergunta=question)
+        system_content = get_hybrid_system_prompt(context_str, pandas_answer or "", pergunta=question, alerta_vigencia=alerta)
         refs = detectar_referencias_nao_evidenciadas(question, "\n".join([context_str or "", pandas_answer or ""]))
     else:
-        system_content = get_semantic_system_prompt(context_str, pergunta=question)
+        system_content = get_semantic_system_prompt(context_str, pergunta=question, alerta_vigencia=alerta)
         refs = detectar_referencias_nao_evidenciadas(question, context_str)
 
     contexto = [
@@ -629,7 +657,7 @@ def montar_prompt_sintese(destination: str, question: str, historico: List[ChatM
         contexto.append(TrechoContexto(arquivo=ARQUIVO_CALCULO, conteudo=pandas_answer))
 
     janela = {"orcamento_contexto_cl100k": orcamento, **conferir_janela(system_content, historico, question)}
-    return PromptSintese(system_content, usados, sources, contexto, refs, janela)
+    return PromptSintese(system_content, usados, sources, contexto, refs, janela, vigencia, normas_do_acervo(escopo))
 
 
 def parecer_de_abstencao(question: str):
@@ -654,9 +682,13 @@ def escopo_da_requisicao(request: ChatRequest) -> Optional[set]:
     return {nome.strip() for nome in request.documentos if nome and nome.strip()}
 
 
-def _recuperar(search_query: str, question: str, destination: str, escopo: Optional[set] = None) -> Recuperacao:
+def _recuperar(search_query: str, question: str, destination: str, escopo: Optional[set] = None,
+               ref: Optional[DataReferencia] = None) -> Recuperacao:
     try:
-        return recuperar_documentos(search_query, filter_query=question, escopo=escopo)
+        rec = recuperar_documentos(search_query, filter_query=question, escopo=escopo)
+        # Diferencial #2: a norma que estava em vigor na data entra na frente da revogada.
+        return aplicar_versao_vigente(rec, ref or data_de_referencia(question), escopo,
+                                      recuperar_documentos, search_query, question)
     except Exception as e:
         if destination == "SEMANTIC":
             raise
@@ -748,6 +780,9 @@ def chat(request: ChatRequest):
     history = preparado.mensagens
     # REC-9: a consulta só usa os documentos da auditoria.
     escopo = escopo_da_requisicao(request)
+    # Diferencial #2: a data da transação, da PERGUNTA ORIGINAL (a reescrita da
+    # LLM pode trocar datas, como trocava arquivo e página no BUG-COND-1).
+    ref = data_de_referencia(question, request.data_referencia)
 
     if escopo is not None and not escopo:
         answer, parecer = parecer_de_auditoria_vazia(question)
@@ -785,7 +820,7 @@ def chat(request: ChatRequest):
 
         t0 = time.perf_counter()
         try:
-            rec = _recuperar(search_query, question, destination, escopo)
+            rec = _recuperar(search_query, question, destination, escopo, ref)
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Falha ao recuperar documentos: {e}")
         etapas.append(_etapa("buscando", t0, _detalhes_busca(rec)))
@@ -803,7 +838,8 @@ def chat(request: ChatRequest):
                 etapas.append(_etapa("calculando", t0))
 
             # PRM-1: prompt fiduciário do auditor; PRM-3: saída em JSON conferida.
-            prompt = montar_prompt_sintese(destination, question, history, rec.docs, pandas_answer)
+            prompt = montar_prompt_sintese(destination, question, history, rec.docs, pandas_answer,
+                                           ref=ref, escopo=escopo, versoes=rec.versoes)
             docs, sources, system_content = prompt.docs, prompt.sources, prompt.system_content
 
             t0 = time.perf_counter()
@@ -812,7 +848,8 @@ def chat(request: ChatRequest):
             isolar_sintese()
             try:
                 res = sintetizar(llm, _mensagens(system_content, question, history),
-                                 prompt.contexto, prompt.refs, _aviso_corte(), pergunta=question)
+                                 prompt.contexto, prompt.refs, _aviso_corte(), pergunta=question,
+                                 vigencia=prompt.vigencia, normas=prompt.normas)
             except Exception as e:
                 raise HTTPException(status_code=500, detail=f"Falha na sintese da resposta: {e}")
             answer, parecer, bruto, cortada = res.markdown, res.parecer, res.bruto, res.cortada
@@ -864,6 +901,8 @@ def chat_stream(request: ChatRequest):
     history = preparado.mensagens
     # REC-9: a consulta só usa os documentos da auditoria.
     escopo = escopo_da_requisicao(request)
+    # Diferencial #2: a data da transação, da pergunta original (ver `chat`).
+    ref = data_de_referencia(question, request.data_referencia)
 
     def eventos():
         inicio_total = time.perf_counter()
@@ -916,7 +955,7 @@ def chat_stream(request: ChatRequest):
 
             yield _sse("status", stage="buscando")
             t0 = time.perf_counter()
-            rec = _recuperar(search_query, question, destination, escopo)
+            rec = _recuperar(search_query, question, destination, escopo, ref)
             etapas.append(_etapa("buscando", t0, _detalhes_busca(rec)))
 
             if destination == "SEMANTIC" and rec.abstencao:
@@ -942,7 +981,8 @@ def chat_stream(request: ChatRequest):
                 logs = pandas_res["logs"]
                 pandas_answer = pandas_res["answer"]
 
-            prompt = montar_prompt_sintese(destination, question, history, rec.docs, pandas_answer)
+            prompt = montar_prompt_sintese(destination, question, history, rec.docs, pandas_answer,
+                                           ref=ref, escopo=escopo, versoes=rec.versoes)
 
             yield _sse("status", stage="gerando", fontes=len(prompt.sources))
             t0 = time.perf_counter()
@@ -964,7 +1004,7 @@ def chat_stream(request: ChatRequest):
                 metadados.update({k: meta[k] for k in ("prompt_eval_count", "eval_count", "done_reason") if k in meta})
             res: ResultadoSintese = finalizar_sintese(
                 rascunho.bruto, cortada, prompt.contexto, prompt.refs, _aviso_corte(), metadados,
-                pergunta=question,
+                pergunta=question, vigencia=prompt.vigencia, normas=prompt.normas,
             )
             etapas.append(_etapa("gerando", t0, {"janela": prompt.janela, "modelo": metadados}))
 

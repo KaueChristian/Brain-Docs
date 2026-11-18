@@ -31,7 +31,7 @@ import sqlite3
 import stat
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Union
 
@@ -40,6 +40,9 @@ from pydantic import BaseModel, Field
 from ai_engine.llm_client import isolar_sintese
 from core.config import settings
 from data_processing.token_utils import count_tokens
+from data_processing.vigencia import ContextoVigencia, data_de_referencia
+from data_processing.ceticismo import NormasDoAcervo
+from data_processing.vigencia_acervo import aplicar_versao_vigente
 
 
 class DossieAdulterado(Exception):
@@ -482,6 +485,14 @@ def _resultado_calculo_do_prompt(system_prompt: str) -> str:
     return system_prompt[i + len(_MARCA_CALCULO):] if i >= 0 else ""
 
 
+def _dia_da_consulta(dossie: DossieConsulta) -> date:
+    """O dia (no fuso local, o mesmo de `date.today()` na consulta) em que o dossiê foi gravado."""
+    try:
+        return datetime.fromisoformat(dossie.timestamp_iso).astimezone().date()
+    except ValueError:
+        return date.today()
+
+
 def _contexto_do_dossie(dossie: DossieConsulta):
     """Os trechos que a consulta original entregou ao modelo, para conferir as citações refeitas."""
     from ai_engine.parecer import TrechoContexto
@@ -580,11 +591,12 @@ def reexecutar_consulta(
         res = _modelo().invoke(_mensagens(system_prompt, dossie.pergunta_original, historico_objs))
         return _texto(res).strip() + (_aviso_corte() if _foi_cortada(res) else "")
 
-    def _invocar_estruturado(system_prompt: str, contexto, refs, formato) -> str:
+    def _invocar_estruturado(system_prompt: str, contexto, refs, formato, vigencia=None, normas=None) -> str:
         isolar_sintese()  # idem
         res = sintetizar(
             _modelo(), _mensagens(system_prompt, dossie.pergunta_original, historico_objs),
             contexto, refs, _aviso_corte(), formato=formato, pergunta=dossie.pergunta_original,
+            vigencia=vigencia, normas=normas,
         )
         return res.markdown
 
@@ -612,6 +624,10 @@ def reexecutar_consulta(
         if formato_orig:
             resposta_reexecutada = _invocar_estruturado(
                 dossie.system_prompt, _contexto_do_dossie(dossie), refs_orig, formato_orig,
+                # Diferencial #2: a vigência apurada na consulta original, gravada no parecer.
+                vigencia=ContextoVigencia.de_dict((dossie.parecer_estruturado or {}).get("vigencia")),
+                # Diferencial #5: o mesmo acervo contra o qual as citações foram conferidas.
+                normas=NormasDoAcervo.de_dict((dossie.parecer_estruturado or {}).get("normas_do_acervo")),
             )
         else:
             resposta_reexecutada = _invocar_livre(dossie.system_prompt)
@@ -626,9 +642,18 @@ def reexecutar_consulta(
             formato_orig is None or formato_orig == SCHEMA_PARECER
         )
         query_busca = dossie.pergunta_condensada or dossie.pergunta_original
+        # Diferencial #2: a mesma data de referência da consulta original. Sem ela
+        # gravada (dossiê anterior à verificação), "hoje" é o dia da consulta:
+        # reexecutar meses depois não pode mudar a vigência que o sistema apuraria.
+        vigencia_orig = ContextoVigencia.de_dict((dossie.parecer_estruturado or {}).get("vigencia"))
+        ref = vigencia_orig.referencia if vigencia_orig else data_de_referencia(
+            dossie.pergunta_original, hoje=_dia_da_consulta(dossie),
+        )
         rec = None if escopo is not None and not escopo else recuperar_documentos(
             query_busca, filter_query=dossie.pergunta_original, escopo=escopo,
         )
+        if rec is not None:
+            rec = aplicar_versao_vigente(rec, ref, escopo, recuperar_documentos, query_busca, dossie.pergunta_original)
 
         if rec is None:
             # Auditoria sem documentos (REC-9): a consulta original nem buscou.
@@ -645,6 +670,7 @@ def reexecutar_consulta(
                 resultado_pandas = run_tabular_query(dossie.pergunta_original, historico_objs, escopo)["answer"]
             prompt = montar_prompt_sintese(
                 dossie.destination, dossie.pergunta_original, historico_objs, rec.docs, resultado_pandas,
+                ref=ref, escopo=escopo, versoes=rec.versoes,
             )
             fontes_reexecutadas = [_nome_fonte(s.filename, s.page) for s in prompt.sources]
             fontes_alteradas = set(fontes_originais) != set(fontes_reexecutadas)
@@ -652,6 +678,7 @@ def reexecutar_consulta(
             prompt_identico = prompt_novo == prompt_orig
             resposta_reexecutada = _invocar_estruturado(
                 prompt.system_content, prompt.contexto, prompt.refs, SCHEMA_PARECER,
+                vigencia=prompt.vigencia, normas=prompt.normas,
             )
 
     duracao_ms = int((time.perf_counter() - inicio_t) * 1000)

@@ -10,6 +10,8 @@ export const createNewAudit = async (auditName: string) => {
     docs: 0,
     id: newAuditId,
     name: auditName,
+    // Nenhuma conversa ainda: a primeira é criada com a primeira pergunta.
+    conversas: [],
   };
 
   const newAudit: Audit = {
@@ -22,7 +24,7 @@ export const createNewAudit = async (auditName: string) => {
 
   const newAuditMetaPath = await dirService.auditMetaPath(newAuditId);
   const newAuditDocsPath = await dirService.auditDocsPath(newAuditId);
-  const newAuditContPath = await dirService.auditContPath(newAuditId);
+  const conversasIndicePath = await dirService.conversasIndicePath(newAuditId);
 
   const newAuditDocsDirPath = await dirService.auditDocsDir(newAuditId);
 
@@ -30,11 +32,12 @@ export const createNewAudit = async (auditName: string) => {
 
   await fileService.write(
     newAuditMetaPath,
-    JSON.stringify(newAuditMeta, null, 2),
+    JSON.stringify({ ...newAuditMeta, conversas: undefined }, null, 2),
   );
 
   await fileService.write(newAuditDocsPath, JSON.stringify([], null, 2));
-  await fileService.write(newAuditContPath, JSON.stringify([], null, 2));
+  await fileService.write(conversasIndicePath, "[]");
+  await dirService.mkdir(await dirService.conversasDir(newAuditId));
   await dirService.mkdir(newAuditDocsDirPath);
 
   const generalDataPath = await dirService.generalDataPath();

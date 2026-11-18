@@ -27,8 +27,20 @@ export const dirService = {
     return window.electron.dirs.auditDocsPath(auditId);
   },
 
-  auditContPath(auditId: string): Promise<string> {
-    return window.electron.dirs.auditContPath(auditId);
+  rmConversa(auditId: string, conversaId: string): Promise<void> {
+    return window.electron.dirs.rmConversa(auditId, conversaId);
+  },
+
+  conversasIndicePath(auditId: string): Promise<string> {
+    return window.electron.dirs.conversasIndicePath(auditId);
+  },
+
+  conversasDir(auditId: string): Promise<string> {
+    return window.electron.dirs.conversasDir(auditId);
+  },
+
+  conversaPath(auditId: string, conversaId: string): Promise<string> {
+    return window.electron.dirs.conversaPath(auditId, conversaId);
   },
 
   auditDocsDir(auditId: string): Promise<string> {

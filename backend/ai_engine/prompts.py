@@ -136,20 +136,66 @@ Isto é um fato apurado pelo sistema, não uma suposição sua. Portanto:
 """
 
 
-def get_semantic_system_prompt(context_str: str, pergunta: str = "") -> str:
+def bloco_alerta_vigencia(vigencia) -> str:
+    """
+    Alerta determinístico de vigência (diferencial #2): os documentos do
+    contexto que, na data de referência, estão revogados, com o prazo encerrado
+    ou ainda não vigoravam — e a versão em vigor que o sistema trouxe ao
+    contexto, se havia. '' quando a verificação não tem nada a dizer, e o prompt
+    fica exatamente como era.
+
+    Mesmo princípio do alerta de premissa: o fato entra no prompt como apurado
+    pelo código, não como algo que o modelo precise lembrar de checar — o 8B
+    chegou a afirmar que a Resolução CFC nº 1.203/2009 "ainda está em vigor"
+    lendo, na página 1, que ela foi revogada.
+    """
+    if vigencia is None:
+        return ""
+    from data_processing.vigencia import descrever, e_desvio
+
+    ref = vigencia.referencia
+    # Só o que muda a regra aplicável: norma revogada (ou prazo/início, quando a
+    # data da transação foi informada) e o que não dá para afirmar. Contrato
+    # vencido sem data informada é aviso do parecer, não do prompt: pôr "vigência
+    # encerrada" no prompt de toda pergunta sobre um contrato que venceu em 2026
+    # mudaria as respostas ao gabarito sem que a pergunta tivesse a ver com isso.
+    itens = [i for i in vigencia.itens if e_desvio(i, ref) or i.incerto]
+    if not itens:
+        return ""
+    linhas = [f"  - {descrever(i, ref, como_aviso=True)}" for i in itens]
+    versoes = [
+        f'  - "{v["em_vigor"]}" foi trazida ao contexto no lugar de "{v["substitui"]}".'
+        for v in vigencia.versoes if v.get("trechos_trazidos")
+    ]
+    trazidas = ("\nVersão em vigor trazida ao contexto pelo sistema:\n" + "\n".join(versoes)) if versoes else ""
+    return f"""
+=========================== ALERTA DE VIGÊNCIA ===========================
+Verificação automática e determinística da vigência dos documentos do contexto abaixo, na data de referência {ref.descricao()}:
+{chr(10).join(linhas)}{trazidas}
+
+Isto é um fato apurado pelo sistema, não uma suposição sua. Portanto:
+- Não apresente como vigente nenhuma norma listada acima: diga, no "parecer", que ela não estava em vigor na data de referência (ou, quando o alerta diz que não é possível afirmar, que a vigência não pôde ser determinada).
+- Quando a versão em vigor estiver no contexto, fundamente a conclusão no texto dela. Quando não estiver, diga que a versão em vigor não consta na base documental fornecida — e não use o conteúdo da norma fora de vigência como se fosse o que valia na data.
+- Se nenhuma data de transação foi informada, a verificação vale para hoje: diga que a norma aplicável depende da data da transação.
+- O sistema já registra este achado em "desvios_materiais"; não o repita lá.
+==========================================================================
+"""
+
+
+def get_semantic_system_prompt(context_str: str, pergunta: str = "", alerta_vigencia: str = "") -> str:
     """
     Monta o system prompt do fluxo SEMANTIC: persona fiduciária + alerta
-    determinístico de premissa (quando aplicável) + o contexto documental
-    recuperado pelo retriever híbrido.
+    determinístico de premissa e de vigência (quando aplicáveis) + o contexto
+    documental recuperado pelo retriever híbrido.
     """
     alerta = _bloco_alerta_premissa(detectar_referencias_nao_evidenciadas(pergunta, context_str))
     return f"""{AUDITOR_PERSONA_INSTRUCTIONS}
-{alerta}
+{alerta}{alerta_vigencia}
 CONTEXTO — DOCUMENTOS RECUPERADOS PARA ESTA PERGUNTA:
 {context_str}"""
 
 
-def get_hybrid_system_prompt(context_str: str, pandas_answer: str, pergunta: str = "") -> str:
+def get_hybrid_system_prompt(context_str: str, pandas_answer: str, pergunta: str = "", alerta_vigencia: str = "") -> str:
     """
     Monta o system prompt do fluxo HYBRID: mesma persona fiduciária, mas
     contrastando o contexto documental (regra) com o resultado determinístico
@@ -161,7 +207,7 @@ def get_hybrid_system_prompt(context_str: str, pandas_answer: str, pergunta: str
         detectar_referencias_nao_evidenciadas(pergunta, contexto_completo)
     )
     return f"""{AUDITOR_PERSONA_INSTRUCTIONS}
-{alerta}
+{alerta}{alerta_vigencia}
 Nesta pergunta, você deve cruzar duas fontes: os documentos textuais abaixo (a regra) e o resultado de um cálculo determinístico feito em Pandas sobre planilhas (o dado). O cálculo em si já foi executado por código — nunca refaça a conta, apenas avalie e interprete o resultado apresentado. Para citar o resultado do cálculo em "base_normativa" ou "desvios_materiais", use "arquivo": "{ARQUIVO_CALCULO}" e "pagina": 0.
 
 CONTEXTO — DOCUMENTOS TEXTUAIS RECUPERADOS PARA ESTA PERGUNTA:
