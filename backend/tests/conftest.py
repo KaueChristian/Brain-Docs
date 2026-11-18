@@ -31,3 +31,15 @@ def pastas_de_dados_temporarias(tmp_path, monkeypatch):
     # no-op por um gravador (ver `test_isolar_sintese.py`).
     monkeypatch.setattr("api.routes.isolar_sintese", lambda *_a, **_k: True)
     monkeypatch.setattr("data_processing.reproducibility.isolar_sintese", lambda *_a, **_k: True)
+
+
+@pytest.fixture(autouse=True)
+def registro_de_normas_vazio(monkeypatch):
+    """
+    Diferencial #2: o registro de normas do acervo (quem revogou quem) lê o
+    docstore de verdade. Nos testes ele começa vazio, para nenhum teste de
+    consulta depender do que está indexado na máquina de quem roda -- o contrato
+    do corpus, por exemplo, está vencido desde 31/12/2025 e acrescentaria um aviso
+    a todo parecer. Quem testa o registro troca este por um próprio.
+    """
+    monkeypatch.setattr("data_processing.vigencia_acervo._registro", lambda: {})

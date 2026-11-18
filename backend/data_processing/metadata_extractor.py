@@ -23,10 +23,14 @@ Duas regras guiam este modulo:
 
 O schema de vigencia existe para o diferencial #2: um RAG generico trata todo
 documento como igualmente atual e responde sobre uma norma revogada com a
-mesma confianca de uma vigente. Os campos abaixo sao o que permite, na Etapa 5,
-aplicar a versao certa da norma a data da transacao auditada. Sao gravados
-agora, nesta reindexacao, porque mudar schema de metadado depois obrigaria a
-reindexar tudo de novo.
+mesma confianca de uma vigente. Os campos abaixo sao o que permite aplicar a
+versao certa da norma a data da transacao auditada -- o que
+`data_processing/vigencia.py` e `vigencia_acervo.py` fazem desde 17/11/2026,
+calculando a situacao NA CONSULTA (o `status_vigencia` gravado aqui e uma foto
+do dia da ingestao). Foram gravados na reindexacao da Etapa 1 porque mudar
+schema de metadado depois obrigaria a reindexar tudo de novo; `data_revogacao`
+veio depois e, para o que ja estava indexado, o registro a recalcula do
+cabecalho.
 """
 
 import json
@@ -40,6 +44,13 @@ MESES = {
     "janeiro": 1, "fevereiro": 2, "marco": 3, "abril": 4, "maio": 5, "junho": 6,
     "julho": 7, "agosto": 8, "setembro": 9, "outubro": 10, "novembro": 11, "dezembro": 12,
 }
+
+# Os nomes acima estao sem acento (a consulta e feita depois de `_sem_acento`),
+# mas o TEXTO do documento traz "marco" com cedilha. Usar as chaves cruas nas
+# expressoes regulares fazia "15 de março de 2020" nao ser reconhecido como
+# data -- achado ao validar o diferencial #2, em que a data da revogacao do
+# corpus cai em marco. Aqui o mes de marco aceita as duas grafias.
+MESES_RE = "|".join("mar[cç]o" if mes == "marco" else mes for mes in MESES)
 
 # --- Tipo de documento -------------------------------------------------------
 # Ordem importa: o primeiro padrao que casar vence, do mais especifico para o
@@ -83,7 +94,7 @@ RE_NBC = re.compile(r"\bNBC\s+(?:TA|PA|TG|TSC|TI)\s*\d+(?:\s*\(R\d\))?", re.IGNO
 
 # --- Datas -------------------------------------------------------------------
 RE_DATA_EXTENSO = re.compile(
-    r"(\d{1,2})\s*[ºo°]?\s+de\s+(" + "|".join(MESES) + r")\s+de\s+(\d{4})",
+    r"(\d{1,2})\s*[ºo°]?\s+de\s+(" + MESES_RE + r")\s+de\s+(\d{4})",
     re.IGNORECASE,
 )
 RE_DATA_NUMERICA = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
@@ -107,7 +118,7 @@ RE_VIGENCIA_ATE = re.compile(
 )
 RE_PUBLICACAO = re.compile(
     r"publicad[ao]\s+(?:no\s+[^,\n]{3,40},?\s+)?(?:em\s+)?"
-    r"(\d{1,2}\s*[ºo°]?\s+de\s+(?:" + "|".join(MESES) + r")\s+de\s+\d{4}|\d{1,2}/\d{1,2}/\d{4})",
+    r"(\d{1,2}\s*[ºo°]?\s+de\s+(?:" + MESES_RE + r")\s+de\s+\d{4}|\d{1,2}/\d{1,2}/\d{4})",
     re.IGNORECASE,
 )
 
@@ -117,7 +128,7 @@ RE_PUBLICACAO = re.compile(
 # a unica data costuma ser o fim da vigencia.
 RE_NORMA_DATADA = re.compile(
     r"(?:Lei|Decreto(?:-Lei)?|Resolu[cç][aã]o|Portaria|Instru[cç][aã]o\s+Normativa|Medida\s+Provis[oó]ria)"
-    r"[^,\n]{0,60},\s*de\s+(\d{1,2}\s*[ºo°]?\s+de\s+(?:" + "|".join(MESES) + r")\s+de\s+\d{4})",
+    r"[^,\n]{0,60},\s*de\s+(\d{1,2}\s*[ºo°]?\s+de\s+(?:" + MESES_RE + r")\s+de\s+\d{4})",
     re.IGNORECASE,
 )
 
@@ -220,6 +231,49 @@ def detectar_ano_fiscal(texto: str) -> str:
     return INDETERMINADO
 
 
+# Inicio da parte articulada de um documento normativo ou contratual. O aviso
+# de que o DOCUMENTO foi revogado vem no cabecalho, antes dela; "(Revogado pela
+# Lei X)" dentro de um artigo diz que aquele dispositivo foi revogado, nao a norma.
+RE_INICIO_ESTRUTURA = re.compile(
+    r"^\s*(?:Art(?:igo)?\.?\s*\d|CL[AÁ]USULA\b|CAP[ÍI]TULO\b|SE[ÇC][ÃA]O\b|T[ÍI]TULO\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
+# Sem estrutura reconhecivel, so o comeco do texto conta como cabecalho.
+CABECALHO_SEM_ESTRUTURA = 800
+
+
+def ocorrencias(regex, texto: str):
+    """
+    Todas as ocorrências de `regex`, inclusive as que começam dentro da janela de
+    outra. `finditer` não serve para os avisos de vigência: o grupo
+    `.{3,100}` engole até 100 caracteres, e um segundo "Revogada pela..." dentro
+    deles ficava invisível.
+    """
+    pos = 0
+    while True:
+        m = regex.search(texto, pos)
+        if m is None:
+            return
+        yield m
+        pos = m.start() + 1
+
+
+def _revogacao_do_documento(amostra: str):
+    """
+    Primeiro aviso de revogacao PASSIVA que vale para o documento inteiro: o que
+    aparece antes da primeira estrutura articulada. Um aviso mais adiante e
+    tratado como revogacao parcial e ignorado -- marcar um documento vigente
+    como revogado por causa de um artigo e o erro que o diferencial #2 existe
+    para evitar, e `indeterminado` e resposta valida.
+    """
+    estrutura = RE_INICIO_ESTRUTURA.search(amostra)
+    limite = estrutura.start() if estrutura else CABECALHO_SEM_ESTRUTURA
+    for m in ocorrencias(RE_REVOGACAO_PASSIVA, amostra):
+        if m.start() < limite:
+            return m
+    return None
+
+
 def extrair_vigencia(texto: str) -> dict:
     """
     Schema de vigencia temporal (diferencial #2).
@@ -254,7 +308,8 @@ def extrair_vigencia(texto: str) -> dict:
 
     status = INDETERMINADO
     revogado_por = ""
-    m = RE_REVOGACAO_PASSIVA.search(amostra)
+    data_revogacao = ""
+    m = _revogacao_do_documento(amostra)
     if m:
         # A norma revogadora e extraida com o mesmo reconhecedor de normas usado
         # no resto do modulo. Recortar "ate o primeiro ponto" truncava o numero,
@@ -263,6 +318,13 @@ def extrair_vigencia(texto: str) -> dict:
         referencia = extrair_normas_citadas(m.group(1), limite=1)
         revogado_por = referencia[0] if referencia else re.sub(r"\s+", " ", m.group(1)[:60]).strip()
         status = "revogado"
+        # Quando o proprio documento diz QUANDO foi revogado ("...pela Resolucao
+        # CFC no 1.599/2020, publicada em 15 de marco de 2020"), a data fica
+        # gravada: sem ela so ha o ano do numero da norma revogadora, e uma
+        # transacao do mesmo ano nao teria como ser decidida. So a primeira
+        # frase conta -- a data de outra frase do documento nao e desta revogacao.
+        primeira_frase = re.split(r"\.(?=\s|$)", m.group(1), maxsplit=1)[0]
+        data_revogacao = parse_data(primeira_frase) or ""
     elif vigencia_inicio:
         status = "vigente"
 
@@ -272,6 +334,7 @@ def extrair_vigencia(texto: str) -> dict:
         "vigencia_fim": vigencia_fim,
         "status_vigencia": status,
         "revogado_por": revogado_por,
+        "data_revogacao": data_revogacao,
     }
 
 
