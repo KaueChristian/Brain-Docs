@@ -71,6 +71,26 @@ const SECOES: Record<string, Secao> = {
     explicacao:
       "Cada trecho usado na resposta, por arquivo e página, para você conferir na fonte.",
   },
+  // Diferenciais #1, #4 e #5: seções montadas pelo sistema, não pelo modelo.
+  "varredura completa": {
+    explicacao:
+      "O sistema leu todos os dispositivos dos documentos da auditoria, um por um, e lista cada um que menciona o tema, sem o corte da busca comum. A varredura é por palavra (com variação de gênero, número e sufixo): sinônimo que a pergunta não traz não é procurado.",
+  },
+  "exigências verificadas": {
+    explicacao:
+      "Cada frase de obrigação do documento de referência, levantada pelo sistema, e se o documento examinado mostra que ela foi cumprida. “Evidenciada” só vale com trecho achado no examinado; sem ele, a exigência fica como não evidenciada.",
+    achado: true,
+  },
+  "reconciliação em lote": {
+    explicacao:
+      "As regras tiradas do texto do documento (valor global, parcelas, vigência) aplicadas pelo sistema a todas as linhas da planilha. O cálculo é do código, não do modelo.",
+    achado: true,
+  },
+  "comparação com o documento-modelo": {
+    explicacao:
+      "As seções do documento pareadas com as do modelo pelo título: as que faltam, as que sobram, as que estão fora de ordem e os números do modelo que o documento não traz.",
+    achado: true,
+  },
 };
 
 /** Os 3 estados de evidência que o prompt obriga o modelo a declarar. */

@@ -3,12 +3,28 @@ import { Trash2 } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import type { AuditDoc } from "@/types/audit";
+import type { PapelDoDocumento } from "@/services/apiService";
+
+/** O papel do documento nas análises (diferenciais #4 e #5), como a lista o mostra. */
+export interface PapelDoItem {
+  papel: PapelDoDocumento;
+  /** O auditor escolheu (não é o padrão). */
+  escolhido: boolean;
+  /** Por que o padrão é este (do backend). */
+  motivo: string;
+}
+
+const NOME_PAPEL: Record<PapelDoDocumento, string> = { referencia: "referência", examinado: "examinado" };
 
 /**
  * Item do "Acervo da auditoria". O clique no corpo abre o documento no leitor
  * (só PDF tem leitor; os demais não são clicáveis); remover é o ícone que
  * aparece ao passar o cursor e pede confirmação ali mesmo — remover apaga o
  * documento do acervo inteiro (e de todas as auditorias), não só desta lista.
+ *
+ * Sob o nome, o papel do documento nas análises (diferenciais #4 e #5):
+ * referência é a regra (norma, edital, documento-modelo), examinado é o que se
+ * confere contra ela. O clique troca o papel nesta auditoria.
  */
 export const DocumentoImportado = ({
   doc,
@@ -18,6 +34,8 @@ export const DocumentoImportado = ({
   aberto = false,
   onAbrir,
   onRemover,
+  papel,
+  onTrocarPapel,
 }: {
   doc: AuditDoc;
   icone: ReactNode;
@@ -29,6 +47,9 @@ export const DocumentoImportado = ({
   /** Ausente: o tipo do arquivo não tem leitor (planilha, TXT). */
   onAbrir?: () => void;
   onRemover: () => void;
+  /** Ausente enquanto o backend não informou o papel padrão. */
+  papel?: PapelDoItem;
+  onTrocarPapel?: () => void;
 }) => {
   const [confirmando, setConfirmando] = useState(false);
 
@@ -87,7 +108,7 @@ export const DocumentoImportado = ({
   const conteudo = (
     <>
       {icone}
-      <span className="min-w-0 flex-1 truncate text-[13.1px]">{doc.name}</span>
+      <span className={cn("min-w-0 flex-1 truncate text-[13.1px]", papel && "-translate-y-[7px]")}>{doc.name}</span>
       <span
         className={cn(
           "rotulo shrink-0 tracking-[0.06em] text-muted-foreground transition-opacity duration-150",
@@ -99,7 +120,10 @@ export const DocumentoImportado = ({
       </span>
     </>
   );
-  const forma = "flex h-[38px] w-full items-center gap-2.5 rounded-sm border bg-background px-3 text-left";
+  const forma = cn(
+    "flex w-full items-center gap-2.5 rounded-sm border bg-background px-3 text-left",
+    papel ? "h-[46px]" : "h-[38px]",
+  );
 
   return (
     <div className="group/doc relative">
@@ -122,6 +146,27 @@ export const DocumentoImportado = ({
         <div title={`${doc.name} — sem leitor para este tipo de arquivo (só PDF)`} className={forma}>
           {conteudo}
         </div>
+      )}
+      {papel && (
+        <Button
+          variant="ghost"
+          size="xs"
+          onClick={onTrocarPapel}
+          title={
+            `Papel nas análises: ${NOME_PAPEL[papel.papel]} — ` +
+            (papel.escolhido ? "escolhido nesta auditoria" : papel.motivo) +
+            `. Clique para tornar ${papel.papel === "referencia" ? "examinado" : "referência"}.`
+          }
+          aria-label={`Papel de ${doc.name}: ${NOME_PAPEL[papel.papel]}. Trocar`}
+          className={cn(
+            "rotulo absolute bottom-[5px] left-[34px] h-4 rounded-sm px-1 text-[9.5px] tracking-[0.14em]",
+            papel.papel === "referencia" ? "text-primary" : "text-muted-foreground",
+            "hover:bg-primary/[0.07] hover:text-primary",
+          )}
+        >
+          {NOME_PAPEL[papel.papel]}
+          {papel.escolhido && <span aria-hidden> ·</span>}
+        </Button>
       )}
       <Button
         variant="ghost"

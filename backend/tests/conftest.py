@@ -43,3 +43,18 @@ def registro_de_normas_vazio(monkeypatch):
     a todo parecer. Quem testa o registro troca este por um próprio.
     """
     monkeypatch.setattr("data_processing.vigencia_acervo._registro", lambda: {})
+
+
+@pytest.fixture(autouse=True)
+def unidades_de_um_indice_vazio(tmp_path, monkeypatch):
+    """
+    Diferenciais #1, #4 e #5: as análises leem o texto inteiro dos documentos no
+    docstore de verdade. Nos testes ele começa vazio (como o registro acima);
+    quem testa uma análise monta o próprio índice (`tests/apoio_analises.py`).
+    """
+    from data_processing import unidades
+    from data_processing.vector_ops import PersistentDocStore
+
+    vazio = PersistentDocStore(str(tmp_path / "pais_vazio"))
+    monkeypatch.setattr(unidades, "_docstore", lambda: vazio)
+    monkeypatch.setitem(unidades._cache, "carimbo", None)

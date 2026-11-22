@@ -24,11 +24,11 @@ import { useSidebar } from "@/context/SidebarContext";
 import { useUsuario } from "@/hooks/useUsuario";
 import { useTema } from "@/context/themeContext";
 import type { AuditDoc } from "@/types/audit";
-import { apiService } from "@/services/apiService";
+import { apiService, type PapelDoDocumento, type PapelNaAnalise } from "@/services/apiService";
 import { esquecerDocumentoNasAuditorias } from "@/services/documentService";
 import { marcarFonteRemovida } from "./home/historico";
 import { ehPdf } from "./visualizador/marcacoes";
-import { DocumentoImportado } from "./DocumentoImportado";
+import { DocumentoImportado, type PapelDoItem } from "./DocumentoImportado";
 import { ImportacaoEmCurso } from "./ImportacaoEmCurso";
 import { mensagemDeFalha, useImportacao } from "./useImportacao";
 import { useCallback, useEffect, useState } from "react";
@@ -112,6 +112,46 @@ export const SideBar = () => {
       registrarErro(`Não foi possível remover ${doc.name}: ${mensagemDeFalha(err)}`);
     } finally {
       setRemovendo(undefined);
+    }
+  };
+
+  // Diferenciais #4 e #5: o papel padrão de cada documento (referência ou
+  // examinado), calculado pelo backend a partir do tipo e do título. Sem
+  // backend, a lista fica sem o papel em vez de mostrar um palpite.
+  const nomesDosDocs = (currentAudit?.docs ?? []).map((d) => d.name).join("\n");
+  const [papeisPadrao, setPapeisPadrao] = useState<Record<string, PapelNaAnalise>>({});
+  useEffect(() => {
+    const nomes = nomesDosDocs ? nomesDosDocs.split("\n") : [];
+    if (nomes.length === 0) return;
+    let vivo = true;
+    apiService
+      .papeisDosDocumentos(nomes)
+      .then((lista) => vivo && setPapeisPadrao(Object.fromEntries(lista.map((p) => [p.arquivo, p]))))
+      .catch(() => vivo && setPapeisPadrao({}));
+    return () => {
+      vivo = false;
+    };
+  }, [nomesDosDocs]);
+
+  const papelDoItem = (doc: AuditDoc): PapelDoItem | undefined => {
+    const padrao = papeisPadrao[doc.name];
+    if (!padrao) return undefined;
+    return { papel: doc.papel ?? padrao.papel, escolhido: !!doc.papel && doc.papel !== padrao.papel, motivo: padrao.motivo };
+  };
+
+  const trocarPapel = async (doc: AuditDoc) => {
+    const atual = papelDoItem(doc);
+    const auditId = currentAudit?.meta.id;
+    if (!atual || !auditId) return;
+    const novo: PapelDoDocumento = atual.papel === "referencia" ? "examinado" : "referencia";
+    // Voltar ao padrão apaga a escolha: o padrão do backend pode melhorar depois.
+    const escolha = novo === papeisPadrao[doc.name]?.papel ? undefined : novo;
+    try {
+      const docs = await auditService.definirPapel(auditId, doc.name, escolha);
+      setCurrentAudit((a) => (a && a.meta.id === auditId ? { ...a, docs } : a));
+    } catch (err: unknown) {
+      console.error(err);
+      registrarErro(`Não foi possível trocar o papel de ${doc.name}: ${mensagemDeFalha(err)}`);
     }
   };
 
@@ -263,6 +303,8 @@ export const SideBar = () => {
                     // O leitor só abre PDF: os demais tipos não têm página para mostrar.
                     onAbrir={ehPdf(d.name) ? () => abrirDocumento(d.name) : undefined}
                     onRemover={() => removerDocumento(d)}
+                    papel={papelDoItem(d)}
+                    onTrocarPapel={() => trocarPapel(d)}
                   />
                 </li>
               ))}

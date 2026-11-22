@@ -64,6 +64,8 @@ export interface StageInfo {
   destination?: string;
   /** Em `gerando`: quantos trechos entraram no contexto do modelo. */
   fontes?: number;
+  /** Em `analisando` (diferenciais #1, #4 e #5): a análise do acervo que a pergunta pediu. */
+  analise?: TipoAnalise;
 }
 
 export interface SourceItem {
@@ -114,11 +116,22 @@ export interface EvidenciaVerificada {
 
 export interface DesvioVerificado {
   /**
-   * Só o sistema emite os dois últimos: `NORMA_FORA_DE_VIGENCIA` (diferencial #2 — revogada, vencida ou ainda não
-   * vigente na data de referência) e `NORMA_CITADA_AUSENTE` (diferencial #5 — o fundamento remete a uma norma que a
-   * auditoria não tem).
+   * Só o sistema emite os seis últimos: `NORMA_FORA_DE_VIGENCIA` (diferencial #2 — revogada, vencida ou ainda não
+   * vigente na data de referência), `NORMA_CITADA_AUSENTE` (diferencial #5 — o fundamento remete a uma norma que a
+   * auditoria não tem), `EXIGENCIA_NAO_EVIDENCIADA` (diferencial #5 — a referência exige e o examinado não mostra),
+   * `DIVERGENCIA_RECONCILIACAO` (diferencial #4 — a regra do documento aplicada às linhas da planilha) e
+   * `SECAO_AUSENTE`/`SECAO_DIVERGENTE` (diferencial #4 — o documento contra o documento-modelo).
    */
-  tipo: "NAO_CONFORMIDADE" | "LACUNA" | "CITACAO_INEXISTENTE" | "NORMA_FORA_DE_VIGENCIA" | "NORMA_CITADA_AUSENTE";
+  tipo:
+    | "NAO_CONFORMIDADE"
+    | "LACUNA"
+    | "CITACAO_INEXISTENTE"
+    | "NORMA_FORA_DE_VIGENCIA"
+    | "NORMA_CITADA_AUSENTE"
+    | "EXIGENCIA_NAO_EVIDENCIADA"
+    | "DIVERGENCIA_RECONCILIACAO"
+    | "SECAO_AUSENTE"
+    | "SECAO_DIVERGENTE";
   descricao: string;
   arquivo?: string | null;
   pagina?: number | null;
@@ -143,8 +156,47 @@ export interface ParecerEstruturado {
   referencias_nao_evidenciadas: string[];
   /** Diferencial #2: a data de referência e a situação de cada documento do contexto. `null` fora da verificação. */
   vigencia?: VigenciaDoParecer | null;
+  /** Diferenciais #1, #4 e #5: a análise do acervo que a pergunta pediu (`ai_engine/analises.py`). `null` na consulta comum. */
+  analise?: AnaliseDoParecer | null;
   origem: "modelo" | "sistema";
 }
+
+export type TipoAnalise = "completude" | "exigencias" | "reconciliacao" | "comparacao";
+
+/** Uma ocorrência da varredura completa (diferencial #1), com a conferência do trecho no documento. */
+export interface OcorrenciaVarredura {
+  arquivo: string;
+  pagina?: number | null;
+  paginas: number[];
+  rotulo: string;
+  trecho: string;
+  termos: string[];
+  /** Coube na janela do modelo (a lista é completa mesmo quando a janela não é). */
+  no_contexto: boolean;
+  verificacao: LocalizacaoTrecho;
+}
+
+/** O papel do documento na análise: a regra (referência) ou o que se confere (examinado). */
+export interface PapelNaAnalise {
+  arquivo: string;
+  papel: PapelDoDocumento;
+  origem: "auditor" | "tipo" | "titulo" | "dados" | "padrao";
+  motivo: string;
+}
+
+/**
+ * O resultado da análise, como o backend o grava no parecer. Só o que a tela usa
+ * é tipado; o resto (exigências, regras, seções) vai para o markdown do parecer.
+ */
+export interface AnaliseDoParecer {
+  tipo: TipoAnalise;
+  ocorrencias?: OcorrenciaVarredura[];
+  unidades_avaliadas?: number;
+  papeis?: PapelNaAnalise[];
+  [campo: string]: unknown;
+}
+
+export type PapelDoDocumento = "referencia" | "examinado";
 
 export type SituacaoVigencia = "vigente" | "revogado" | "encerrado" | "ainda_nao_vigente" | "indeterminado";
 
@@ -186,6 +238,7 @@ export interface ChatStreamHandlers {
 }
 
 export type ChatStage =
+  | "analisando"
   | "roteando"
   | "roteado"
   | "reescrevendo"
@@ -195,12 +248,21 @@ export type ChatStage =
 
 /** Texto mostrado ao usuário em cada etapa lenta anterior à geração. */
 export const STAGE_LABELS: Record<ChatStage, string> = {
+  analisando: "lendo o acervo inteiro da auditoria",
   roteando: "classificando a pergunta",
   roteado: "definindo a estratégia de consulta",
   reescrevendo: "reformulando a pergunta para a busca",
   buscando: "consultando o acervo indexado",
   calculando: "executando o cálculo sobre os dados",
   gerando: "redigindo o parecer",
+};
+
+/** O que cada análise do acervo fez, no fim da etapa "analisando" da trilha. */
+export const ROTULO_ANALISE: Record<TipoAnalise, string> = {
+  completude: "varredura completa",
+  exigencias: "exigências conferidas",
+  reconciliacao: "reconciliação em lote",
+  comparacao: "comparação com o modelo",
 };
 
 interface StreamEvent extends StageInfo {
@@ -372,11 +434,13 @@ export const apiService = {
     handlers: ChatStreamHandlers,
     /** REC-9: os documentos da auditoria. A consulta só usa estes; lista vazia = o sistema se abstém. */
     documentos: string[],
+    /** Diferenciais #4 e #5: o papel que o auditor escolheu para um documento (os demais têm o papel padrão). */
+    papeis?: Record<string, PapelDoDocumento>,
   ): Promise<string> {
     const res = await fetch(`${API_BASE_URL}/api/chat/stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question, history, documentos }),
+      body: JSON.stringify({ question, history, documentos, ...(papeis && Object.keys(papeis).length ? { papeis } : {}) }),
       signal: handlers.signal,
     });
 
@@ -483,6 +547,18 @@ export const apiService = {
     const data = await res.json().catch(() => null);
     if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao remover (HTTP ${res.status})`));
     return data as RemocaoDocumento;
+  },
+
+  /**
+   * Diferenciais #4 e #5: o papel PADRÃO de cada documento nas análises (referência
+   * ou examinado), com o motivo. A escolha do auditor fica no `docs.json` da auditoria.
+   */
+  async papeisDosDocumentos(nomes: string[]): Promise<PapelNaAnalise[]> {
+    const busca = nomes.map((n) => `documentos=${encodeURIComponent(n)}`).join("&");
+    const res = await fetch(`${API_BASE_URL}/api/documents/papeis?${busca}`);
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao ler os papéis (HTTP ${res.status})`));
+    return (data?.papeis ?? []) as PapelNaAnalise[];
   },
 
   /**

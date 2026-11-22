@@ -1,4 +1,5 @@
-import type { Audit, AuditMessage, AuditMeta, ConversaMeta } from "@/types/audit";
+import type { Audit, AuditDoc, AuditMessage, AuditMeta, ConversaMeta } from "@/types/audit";
+import type { PapelDoDocumento } from "./apiService";
 import { tituloDaConversa } from "@/utils/tituloDaConversa";
 import { fileService } from "./fileService";
 import { dirService } from "./dirService";
@@ -134,6 +135,23 @@ export const auditService = {
     );
     await gravarIndice(auditId, conversas);
     return conversas;
+  },
+
+  /**
+   * Diferenciais #4 e #5: grava o papel que o auditor escolheu para um documento
+   * desta auditoria (`undefined` = volta ao papel padrão). Devolve a lista nova.
+   */
+  async definirPapel(auditId: string, nome: string, papel: PapelDoDocumento | undefined): Promise<AuditDoc[]> {
+    const caminho = await dirService.auditDocsPath(auditId);
+    const docs: AuditDoc[] = JSON.parse(await fileService.read(caminho));
+    const novos = docs.map((d) => {
+      if (d.name !== nome) return d;
+      const { papel: _anterior, ...resto } = d;
+      void _anterior;
+      return papel ? { ...resto, papel } : resto;
+    });
+    await fileService.write(caminho, JSON.stringify(novos));
+    return novos;
   },
 
   /** Apaga uma conversa. O acervo e as outras conversas da auditoria ficam. */

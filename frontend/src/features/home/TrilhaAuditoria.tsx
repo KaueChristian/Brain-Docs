@@ -22,6 +22,7 @@ import { formatarTempo, type EtapaViva } from "./trilha";
  */
 
 const CONCLUIDA: Record<ChatStage, string> = {
+  analisando: "Acervo inteiro lido",
   roteando: "Pergunta classificada",
   roteado: "Pergunta classificada",
   reescrevendo: "Pergunta reformulada para a busca",

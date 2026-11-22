@@ -1,4 +1,4 @@
-import type { ChatStage, StageInfo } from "@/services/apiService";
+import { ROTULO_ANALISE, type ChatStage, type StageInfo } from "@/services/apiService";
 import type { EtapaRegistrada } from "@/types/audit";
 
 /** Estado da trilha de auditoria da consulta (ver `TrilhaAuditoria.tsx`). */
@@ -45,7 +45,9 @@ export const avancarTrilha = (
   const detalhe =
     info.fontes !== undefined
       ? `${info.fontes} ${info.fontes === 1 ? "trecho" : "trechos"} no contexto`
-      : undefined;
+      : info.analise
+        ? ROTULO_ANALISE[info.analise]
+        : undefined;
 
   return [...fechadas, { etapa, inicio: agora, detalhe }];
 };

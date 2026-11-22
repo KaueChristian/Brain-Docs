@@ -182,16 +182,24 @@ Isto é um fato apurado pelo sistema, não uma suposição sua. Portanto:
 """
 
 
-def get_semantic_system_prompt(context_str: str, pergunta: str = "", alerta_vigencia: str = "") -> str:
+def get_semantic_system_prompt(context_str: str, pergunta: str = "", alerta_vigencia: str = "",
+                               bloco_analise: str = "") -> str:
     """
     Monta o system prompt do fluxo SEMANTIC: persona fiduciária + alerta
     determinístico de premissa e de vigência (quando aplicáveis) + o contexto
     documental recuperado pelo retriever híbrido.
+
+    `bloco_analise` (diferenciais #1, #4 e #5): o resultado da análise do acervo
+    que a pergunta pediu (varredura, exigências, reconciliação, comparação),
+    como fato apurado pelo código. Com ele, o contexto são as unidades que a
+    análise leu, e não o top-k da busca.
     """
     alerta = _bloco_alerta_premissa(detectar_referencias_nao_evidenciadas(pergunta, context_str))
+    titulo = ("CONTEXTO — DOCUMENTOS LIDOS PELA ANÁLISE DO SISTEMA PARA ESTA PERGUNTA:" if bloco_analise
+              else "CONTEXTO — DOCUMENTOS RECUPERADOS PARA ESTA PERGUNTA:")
     return f"""{AUDITOR_PERSONA_INSTRUCTIONS}
-{alerta}{alerta_vigencia}
-CONTEXTO — DOCUMENTOS RECUPERADOS PARA ESTA PERGUNTA:
+{alerta}{alerta_vigencia}{bloco_analise}
+{titulo}
 {context_str}"""
 
 

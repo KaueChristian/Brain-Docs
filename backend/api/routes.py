@@ -57,6 +57,7 @@ from ai_engine.parecer import (
     renderizar_markdown,
     sintetizar,
 )
+from ai_engine.analises import Analise, contexto_extra, limpar, preparar_analise_segura
 from api.janela import conferir_janela, orcamento_do_contexto, preparar_historico
 from core.config import settings
 from dataclasses import dataclass, field
@@ -313,6 +314,20 @@ def abrir_documento_importado(filename: str = Query(..., min_length=1)):
         content_disposition_type="inline",
         headers={"Cache-Control": "no-store"},
     )
+
+
+@router.get("/documents/papeis")
+def papeis_dos_documentos(documentos: List[str] = Query(default=[])):
+    """
+    O papel PADRÃO de cada documento nas análises dos diferenciais #4 e #5
+    (`data_processing/papeis.py`): referência (a regra) ou examinado (o que se
+    confere), com o motivo. A tela mostra e deixa o auditor trocar; a escolha
+    dele vai em `papeis` na consulta e vence o padrão.
+    """
+    from data_processing.papeis import papeis_do_acervo
+
+    nomes = [d.strip() for d in documentos if d and d.strip()]
+    return {"papeis": papeis_do_acervo(nomes).como_dict()}
 
 
 @router.get("/documents")
@@ -611,7 +626,8 @@ def montar_prompt_sintese(destination: str, question: str, historico: List[ChatM
                           pandas_answer: Optional[str] = None,
                           ref: Optional[DataReferencia] = None,
                           escopo: Optional[set] = None,
-                          versoes: Optional[list] = None) -> PromptSintese:
+                          versoes: Optional[list] = None,
+                          analise: Optional[Analise] = None) -> PromptSintese:
     """
     Prompt de sistema da síntese, com o contexto documental cortado no
     orçamento CONTADO para esta consulta (CTX-1), e os trechos exatos que
@@ -621,8 +637,13 @@ def montar_prompt_sintese(destination: str, question: str, historico: List[ChatM
     ela, a que a pergunta ancora ou hoje) e o alerta, quando há, entra no
     prompt. O orçamento conta o alerta dos documentos que PODEM entrar; o
     prompt final leva só o dos que de fato entraram.
+
+    Diferenciais #1, #4 e #5: com `analise`, `docs` são as unidades que a
+    análise leu, o bloco dela entra no prompt como fato apurado e o resultado
+    citável (a reconciliação) entra no contexto conferido.
     """
-    hibrido = destination == "HYBRID"
+    hibrido = destination == "HYBRID" and analise is None
+    bloco = analise.bloco if analise is not None else ""
     ref = ref or data_de_referencia(question)
     previa = avaliar_documentos_seguro(docs, ref, escopo, versoes)
     alerta_previa = bloco_alerta_vigencia(previa)
@@ -630,7 +651,7 @@ def montar_prompt_sintese(destination: str, question: str, historico: List[ChatM
     if hibrido:
         sem_contexto = get_hybrid_system_prompt("", pandas_answer or "", pergunta=question, alerta_vigencia=alerta_previa)
     else:
-        sem_contexto = get_semantic_system_prompt("", pergunta=question, alerta_vigencia=alerta_previa)
+        sem_contexto = get_semantic_system_prompt("", pergunta=question, alerta_vigencia=alerta_previa, bloco_analise=bloco)
     orcamento = orcamento_do_contexto(sem_contexto, historico, question)
 
     context_str, sources = montar_contexto(docs, _fontes_dos_documentos(docs), orcamento=orcamento, avisos=avisos)
@@ -642,7 +663,7 @@ def montar_prompt_sintese(destination: str, question: str, historico: List[ChatM
         system_content = get_hybrid_system_prompt(context_str, pandas_answer or "", pergunta=question, alerta_vigencia=alerta)
         refs = detectar_referencias_nao_evidenciadas(question, "\n".join([context_str or "", pandas_answer or ""]))
     else:
-        system_content = get_semantic_system_prompt(context_str, pergunta=question, alerta_vigencia=alerta)
+        system_content = get_semantic_system_prompt(context_str, pergunta=question, alerta_vigencia=alerta, bloco_analise=bloco)
         refs = detectar_referencias_nao_evidenciadas(question, context_str)
 
     contexto = [
@@ -655,9 +676,27 @@ def montar_prompt_sintese(destination: str, question: str, historico: List[ChatM
     ]
     if hibrido and pandas_answer:
         contexto.append(TrechoContexto(arquivo=ARQUIVO_CALCULO, conteudo=pandas_answer))
+    if analise is not None:
+        contexto.extend(contexto_extra(analise.dados))
+        analise.marcar_contexto(len(usados))
 
     janela = {"orcamento_contexto_cl100k": orcamento, **conferir_janela(system_content, historico, question)}
     return PromptSintese(system_content, usados, sources, contexto, refs, janela, vigencia, normas_do_acervo(escopo))
+
+
+def parecer_da_analise_sem_modelo(analise: Analise):
+    """`(markdown, parecer)` quando a análise não tem o que perguntar ao modelo (nenhuma ocorrência, falta referência)."""
+    parecer = analise.sem_modelo
+    parecer.analise = limpar(dict(parecer.analise or analise.dados))
+    return renderizar_markdown(parecer), parecer
+
+
+def _com_aviso_de_falha(answer: str, parecer: Optional[ParecerVerificado], aviso: Optional[str], cortada: bool = False) -> str:
+    """A análise pedida falhou e a consulta seguiu pela busca comum: o parecer diz isso no topo."""
+    if not aviso or parecer is None:
+        return answer
+    parecer.ajustes.insert(0, aviso)
+    return renderizar_markdown(parecer) + (_aviso_corte() if cortada else "")
 
 
 def parecer_de_abstencao(question: str):
@@ -717,6 +756,7 @@ def _registrar_dossie(
     resposta_bruta: Optional[str] = None,
     parecer: Optional[ParecerVerificado] = None,
     escopo: Optional[set] = None,
+    formato: Optional[dict] = None,
 ) -> Optional[str]:
     """
     Grava o dossiê de reprodutibilidade (Diferencial #3) e devolve o `query_id`.
@@ -747,7 +787,8 @@ def _registrar_dossie(
                 num_predict=settings.OLLAMA_NUM_PREDICT,
                 system_prompt_sha256=_calcular_sha256(system_content) if system_content else "",
                 llm_digest=obter_digest_modelo(settings.OLLAMA_LLM_MODEL),
-                formato_saida=SCHEMA_PARECER if system_content and resposta_bruta is not None else None,
+                # A análise do #5 pede um esquema próprio (as avaliações): o gravado é o que o modelo recebeu.
+                formato_saida=(formato or SCHEMA_PARECER) if system_content and resposta_bruta is not None else None,
             ),
             documentos_consultados=[
                 construir_documento_consultado(doc, src) for doc, src in zip(docs, sources)
@@ -791,6 +832,40 @@ def chat(request: ChatRequest):
             resposta=answer, etapas=[], inicio_total=inicio_total, parecer=parecer, escopo=escopo,
         )
         return ChatResponse(answer=answer, sources=[], logs=[], query_id=query_id, parecer=parecer.model_dump())
+
+    # Diferenciais #1, #4 e #5: a pergunta (ORIGINAL) pede uma análise do acervo
+    # inteiro? Reconhecida por código, sem roteador nem reescrita da LLM.
+    t0 = time.perf_counter()
+    analise, falha_analise = preparar_analise_segura(question, escopo, request.papeis)
+    if analise is not None:
+        etapas = [_etapa("analisando", t0, analise.resumo())]
+        destination, reasoning = analise.destination, f"Análise determinística: {analise.rotulo}."
+        if analise.sem_modelo is not None:
+            answer, parecer = parecer_da_analise_sem_modelo(analise)
+            query_id = _registrar_dossie(
+                question=question, history=history, destination=destination, reasoning=reasoning,
+                resposta=answer, etapas=etapas, inicio_total=inicio_total, parecer=parecer, escopo=escopo,
+            )
+            return ChatResponse(answer=answer, sources=[], logs=[], query_id=query_id, parecer=parecer.model_dump())
+        prompt = montar_prompt_sintese(destination, question, history, analise.documentos, ref=ref, escopo=escopo,
+                                       analise=analise)
+        t0 = time.perf_counter()
+        isolar_sintese()
+        try:
+            res = sintetizar(llm, _mensagens(prompt.system_content, question, history), prompt.contexto, prompt.refs,
+                             _aviso_corte(), formato=analise.formato, pergunta=question, vigencia=prompt.vigencia,
+                             normas=prompt.normas, analise=analise.dados)
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Falha na sintese da resposta: {e}")
+        etapas.append(_etapa("gerando", t0, {"janela": prompt.janela, "modelo": res.metadados}))
+        query_id = _registrar_dossie(
+            question=question, history=history, destination=destination, reasoning=reasoning,
+            resposta=res.markdown, etapas=etapas, inicio_total=inicio_total, docs=prompt.docs,
+            sources=prompt.sources, system_content=prompt.system_content, cortada=res.cortada,
+            resposta_bruta=res.bruto, parecer=res.parecer, escopo=escopo, formato=analise.formato,
+        )
+        return ChatResponse(answer=res.markdown, sources=prompt.sources, logs=[], query_id=query_id,
+                            parecer=res.parecer.model_dump() if res.parecer else None)
 
     t0 = time.perf_counter()
     destination, reasoning = rotear_pergunta(question, history, llm, escopo)
@@ -855,6 +930,7 @@ def chat(request: ChatRequest):
             answer, parecer, bruto, cortada = res.markdown, res.parecer, res.bruto, res.cortada
             etapas.append(_etapa("gerando", t0, {"janela": prompt.janela, "modelo": res.metadados}))
 
+    answer = _com_aviso_de_falha(answer, parecer, falha_analise, cortada)
     query_id = _registrar_dossie(
         question=question, history=history, destination=destination, reasoning=reasoning,
         resposta=answer, etapas=etapas, inicio_total=inicio_total,
@@ -923,6 +999,50 @@ def chat_stream(request: ChatRequest):
 
             llm = get_llm(temperature=TEMPERATURA_CONSULTA)
 
+            # Diferenciais #1, #4 e #5: análise do acervo inteiro, reconhecida na pergunta original.
+            t0 = time.perf_counter()
+            analise, falha_analise = preparar_analise_segura(question, escopo, request.papeis)
+            if analise is not None:
+                yield _sse("status", stage="analisando", analise=analise.tipo)
+                etapas.append(_etapa("analisando", t0, analise.resumo()))
+                destination, reasoning = analise.destination, f"Análise determinística: {analise.rotulo}."
+                if analise.sem_modelo is not None:
+                    answer, parecer = parecer_da_analise_sem_modelo(analise)
+                    yield _sse("token", text=answer)
+                    query_id = _registrar_dossie(
+                        question=question, history=history, destination=destination, reasoning=reasoning,
+                        resposta=answer, etapas=etapas, inicio_total=inicio_total, parecer=parecer, escopo=escopo,
+                    )
+                    yield _sse("done", sources=[], logs=[], query_id=query_id, answer=answer, parecer=parecer.model_dump())
+                    return
+                prompt = montar_prompt_sintese(destination, question, history, analise.documentos, ref=ref,
+                                               escopo=escopo, analise=analise)
+                yield _sse("status", stage="gerando", fontes=len(prompt.sources))
+                t0 = time.perf_counter()
+                isolar_sintese()
+                rascunho, cortada, metadados = Rascunho(), False, {}
+                for pedaco in llm.stream(_mensagens(prompt.system_content, question, history), format=analise.formato or SCHEMA_PARECER):
+                    conteudo = getattr(pedaco, "content", "")
+                    novo = rascunho.alimentar(conteudo) if isinstance(conteudo, str) and conteudo else ""
+                    if novo:
+                        yield _sse("token", text=novo)
+                    cortada = cortada or _foi_cortada(pedaco)
+                    meta = getattr(pedaco, "response_metadata", None) or {}
+                    metadados.update({k: meta[k] for k in ("prompt_eval_count", "eval_count", "done_reason") if k in meta})
+                res = finalizar_sintese(rascunho.bruto, cortada, prompt.contexto, prompt.refs, _aviso_corte(), metadados,
+                                        pergunta=question, vigencia=prompt.vigencia, normas=prompt.normas, analise=analise.dados)
+                etapas.append(_etapa("gerando", t0, {"janela": prompt.janela, "modelo": metadados}))
+                query_id = _registrar_dossie(
+                    question=question, history=history, destination=destination, reasoning=reasoning,
+                    resposta=res.markdown, etapas=etapas, inicio_total=inicio_total, search_query=None,
+                    docs=prompt.docs, sources=prompt.sources, system_content=prompt.system_content,
+                    cortada=res.cortada, resposta_bruta=res.bruto, parecer=res.parecer, escopo=escopo,
+                    formato=analise.formato,
+                )
+                yield _sse("done", sources=[s.model_dump() for s in prompt.sources], logs=[], query_id=query_id,
+                           answer=res.markdown, parecer=res.parecer.model_dump() if res.parecer else None)
+                return
+
             yield _sse("status", stage="roteando")
             t0 = time.perf_counter()
             destination, reasoning = rotear_pergunta(question, history, llm, escopo)
@@ -961,6 +1081,7 @@ def chat_stream(request: ChatRequest):
             if destination == "SEMANTIC" and rec.abstencao:
                 # REC-2: nenhum documento pertinente; abstenção sem chamar o modelo.
                 answer, parecer = parecer_de_abstencao(question)
+                answer = _com_aviso_de_falha(answer, parecer, falha_analise)
                 yield _sse("token", text=answer)
                 query_id = _registrar_dossie(
                     question=question, history=history, destination=destination,
@@ -1007,6 +1128,7 @@ def chat_stream(request: ChatRequest):
                 pergunta=question, vigencia=prompt.vigencia, normas=prompt.normas,
             )
             etapas.append(_etapa("gerando", t0, {"janela": prompt.janela, "modelo": metadados}))
+            res.markdown = _com_aviso_de_falha(res.markdown, res.parecer, falha_analise, res.cortada)
 
             query_id = _registrar_dossie(
                 question=question, history=history, destination=destination,

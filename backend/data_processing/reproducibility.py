@@ -591,14 +591,18 @@ def reexecutar_consulta(
         res = _modelo().invoke(_mensagens(system_prompt, dossie.pergunta_original, historico_objs))
         return _texto(res).strip() + (_aviso_corte() if _foi_cortada(res) else "")
 
-    def _invocar_estruturado(system_prompt: str, contexto, refs, formato, vigencia=None, normas=None) -> str:
+    def _invocar_estruturado(system_prompt: str, contexto, refs, formato, vigencia=None, normas=None, analise=None) -> str:
         isolar_sintese()  # idem
         res = sintetizar(
             _modelo(), _mensagens(system_prompt, dossie.pergunta_original, historico_objs),
             contexto, refs, _aviso_corte(), formato=formato, pergunta=dossie.pergunta_original,
-            vigencia=vigencia, normas=normas,
+            vigencia=vigencia, normas=normas, analise=analise,
         )
         return res.markdown
+
+    # Diferenciais #1, #4 e #5: a análise do acervo que a consulta fez (varredura,
+    # exigências, reconciliação, comparação), com o resultado gravado.
+    analise_gravada = (dossie.parecer_estruturado or {}).get("analise")
 
     inicio_t = time.perf_counter()
     fontes_reexecutadas: List[str] = []
@@ -622,12 +626,16 @@ def reexecutar_consulta(
         prompt_identico = prompt_novo == prompt_orig
         formato_identico = True
         if formato_orig:
+            from ai_engine.analises import contexto_extra
+
             resposta_reexecutada = _invocar_estruturado(
-                dossie.system_prompt, _contexto_do_dossie(dossie), refs_orig, formato_orig,
+                dossie.system_prompt, _contexto_do_dossie(dossie) + contexto_extra(analise_gravada), refs_orig, formato_orig,
                 # Diferencial #2: a vigência apurada na consulta original, gravada no parecer.
                 vigencia=ContextoVigencia.de_dict((dossie.parecer_estruturado or {}).get("vigencia")),
                 # Diferencial #5: o mesmo acervo contra o qual as citações foram conferidas.
                 normas=NormasDoAcervo.de_dict((dossie.parecer_estruturado or {}).get("normas_do_acervo")),
+                # Diferenciais #1, #4 e #5: a análise confere contra o resultado GRAVADO, não o de hoje.
+                analise=analise_gravada,
             )
         else:
             resposta_reexecutada = _invocar_livre(dossie.system_prompt)
@@ -649,13 +657,44 @@ def reexecutar_consulta(
         ref = vigencia_orig.referencia if vigencia_orig else data_de_referencia(
             dossie.pergunta_original, hoje=_dia_da_consulta(dossie),
         )
-        rec = None if escopo is not None and not escopo else recuperar_documentos(
-            query_busca, filter_query=dossie.pergunta_original, escopo=escopo,
-        )
-        if rec is not None:
+        analise = None
+        if analise_gravada and not (escopo is not None and not escopo):
+            from ai_engine.analises import papeis_escolhidos_de, preparar_analise
+
+            # A mesma análise, refeita sobre o acervo de hoje, com os papéis que o auditor tinha escolhido.
+            analise = preparar_analise(dossie.pergunta_original, escopo, papeis_escolhidos_de(analise_gravada))
+        if analise is not None:
+            from api.routes import parecer_da_analise_sem_modelo
+
+            if analise.sem_modelo is not None:
+                resposta_reexecutada, _ = parecer_da_analise_sem_modelo(analise)
+                fontes_alteradas = bool(fontes_originais)
+                prompt_identico = not prompt_orig
+                formato_identico = formato_orig is None
+            else:
+                prompt = montar_prompt_sintese(
+                    analise.destination, dossie.pergunta_original, historico_objs, analise.documentos,
+                    ref=ref, escopo=escopo, analise=analise,
+                )
+                fontes_reexecutadas = [_nome_fonte(s.filename, s.page) for s in prompt.sources]
+                fontes_alteradas = set(fontes_originais) != set(fontes_reexecutadas)
+                prompt_novo = _calcular_sha256(prompt.system_content)
+                prompt_identico = prompt_novo == prompt_orig
+                formato_identico = formato_orig == (analise.formato or SCHEMA_PARECER)
+                resposta_reexecutada = _invocar_estruturado(
+                    prompt.system_content, prompt.contexto, prompt.refs, analise.formato or SCHEMA_PARECER,
+                    vigencia=prompt.vigencia, normas=prompt.normas, analise=analise.dados,
+                )
+            rec = None
+        elif escopo is not None and not escopo:
+            rec = None
+        else:
+            rec = recuperar_documentos(query_busca, filter_query=dossie.pergunta_original, escopo=escopo)
             rec = aplicar_versao_vigente(rec, ref, escopo, recuperar_documentos, query_busca, dossie.pergunta_original)
 
-        if rec is None:
+        if analise is not None:
+            pass  # já refeita acima
+        elif rec is None:
             # Auditoria sem documentos (REC-9): a consulta original nem buscou.
             resposta_reexecutada, _ = parecer_de_auditoria_vazia(dossie.pergunta_original)
             fontes_alteradas = bool(fontes_originais)

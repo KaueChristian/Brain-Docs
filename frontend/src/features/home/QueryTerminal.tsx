@@ -177,6 +177,8 @@ export const QueryTerminal = () => {
       // REC-9: a consulta só usa os documentos desta auditoria (o "Acervo da
       // auditoria" da barra lateral). Antes, usava o índice de todas.
       const documentos = audit.docs.map((d) => d.name);
+      // Diferenciais #4 e #5: só o papel que o auditor escolheu; o resto é o padrão do backend.
+      const papeis = Object.fromEntries(audit.docs.filter((d) => d.papel).map((d) => [d.name, d.papel!]));
       const answer = await apiService.chatStream(trimmedMessage, historyPayload, {
         signal: controle.signal,
         onStage: (stage, info) => {
@@ -192,7 +194,7 @@ export const QueryTerminal = () => {
           else registroFalhou = true;
           if (final?.parecer) parecer = final.parecer;
         },
-      }, documentos);
+      }, documentos, papeis);
 
       const aiResponse: AuditMessage = {
         role: "ai",

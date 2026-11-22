@@ -30,6 +30,10 @@ class ChatRequest(BaseModel):
     # mantido para clientes antigos e para as ferramentas de medição; lista vazia
     # = a auditoria não tem documento, e o sistema se abstém sem buscar.
     documentos: Optional[List[str]] = None
+    # Diferenciais #4 e #5: o papel que o auditor escolheu para um documento da
+    # auditoria ("referencia" = a regra; "examinado" = o que se confere). O que
+    # não vier aqui tem o papel padrão (`data_processing/papeis.py`).
+    papeis: Optional[Dict[str, Literal["referencia", "examinado"]]] = None
 
 class SourceItem(BaseModel):
     content: str

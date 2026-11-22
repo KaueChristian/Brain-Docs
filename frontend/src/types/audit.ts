@@ -1,4 +1,4 @@
-import type { ChatStage, ParecerEstruturado } from "@/services/apiService";
+import type { ChatStage, PapelDoDocumento, ParecerEstruturado } from "@/services/apiService";
 
 /** Uma etapa concluída da consulta, como ficou registrada junto do parecer. */
 export interface EtapaRegistrada {
@@ -69,6 +69,9 @@ export interface AuditDoc {
   /** Páginas processadas na ingestão (só PDF). Ausente nos documentos
    *  importados antes de a tela guardar esse número. */
   paginas?: number;
+  /** Diferenciais #4 e #5: o papel que o AUDITOR escolheu para o documento nesta
+   *  auditoria. Ausente = o papel padrão, que o backend calcula (`GET /api/documents/papeis`). */
+  papel?: PapelDoDocumento;
 }
 
 export interface Audit {
