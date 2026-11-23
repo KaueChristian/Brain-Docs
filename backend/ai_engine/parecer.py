@@ -851,6 +851,36 @@ def parecer_sem_documentos(
     )
 
 
+def parecer_bloqueado_rbac(
+    perfil: str,
+    bloqueados: List[str],
+    referencias_nao_evidenciadas: Optional[List[str]] = None,
+) -> ParecerVerificado:
+    """
+    Abstenção emitida pelo sistema quando o perfil RBAC ativo não tem permissão
+    para ler os documentos necessários (GOV-4, Fase 5). Nunca chama o modelo nem
+    vaza conteúdo dos documentos bloqueados.
+    """
+    refs = list(referencias_nao_evidenciadas or [])
+    lista = ", ".join(bloqueados)
+    texto = (
+        f"Acesso restrito pelo controle de acesso (RBAC): o perfil ativo '{perfil}' "
+        f"não possui permissão para consultar o(s) documento(s) do escopo ({lista}). "
+        "Nenhum conteúdo protegido foi entregue ao modelo; o sistema se abstém."
+    )
+    return ParecerVerificado(
+        estado="ABSTENCAO",
+        estado_declarado=None,
+        parecer=texto,
+        lacuna=f"Documento(s) bloqueado(s) pelo perfil '{perfil}': {lista}.",
+        ajustes=[
+            f"Controle de acesso (RBAC): {len(bloqueados)} documento(s) bloqueado(s) para o perfil '{perfil}' ({lista})."
+        ],
+        referencias_nao_evidenciadas=refs,
+        origem="sistema",
+    )
+
+
 # ---------------------------------------------------------------- markdown
 
 

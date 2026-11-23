@@ -25,11 +25,13 @@ export const PapelLaudo = ({
   dossie,
   auditoria,
   responsavel,
+  areaAtuacao,
   impressao = false,
 }: {
   dossie: Dossie;
   auditoria?: string;
   responsavel: string;
+  areaAtuacao?: string;
   impressao?: boolean;
 }) => {
   const numero = numeroConsulta(dossie.query_id);
@@ -55,6 +57,12 @@ export const PapelLaudo = ({
           <dd className="text-[14.5px]">{auditoria ?? "—"}</dd>
           <Termo>Responsável</Termo>
           <dd className="text-[14.5px]">{responsavel}</dd>
+          {areaAtuacao && (
+            <>
+              <Termo>Atuação</Termo>
+              <dd className="text-[14.5px]">{areaAtuacao}</dd>
+            </>
+          )}
           <Termo>Consulta</Termo>
           <dd className="text-[14.5px]">
             {registradoEm(dossie.timestamp_iso)} · nº {numero}

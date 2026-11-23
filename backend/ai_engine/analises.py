@@ -63,6 +63,7 @@ from data_processing.reconciliacao import (
 from data_processing.token_utils import count_tokens
 from data_processing.unidades import (
     Unidade,
+    arquivos_bloqueados_rbac,
     arquivos_indexados,
     documento_da_unidade,
     metadados_do_arquivo,
@@ -233,6 +234,7 @@ def preparar_analise(
     pergunta: str,
     escopo: Optional[Collection[str]] = None,
     papeis_escolhidos: Optional[Dict[str, str]] = None,
+    perfil_acesso: Optional[str] = None,
 ) -> Optional[Analise]:
     """
     A análise que a pergunta pede, já com o trabalho do código feito; None para
@@ -242,26 +244,35 @@ def preparar_analise(
     if pede_reconciliacao(pergunta):
         from data_processing.pandas_calc import get_all_dataframes
 
-        dfs = get_all_dataframes(escopo)
+        dfs = get_all_dataframes(escopo, perfil_acesso=perfil_acesso)
         if dfs:
-            return _preparar_reconciliacao(pergunta, escopo, dfs)
+            return _preparar_reconciliacao(pergunta, escopo, dfs, perfil_acesso=perfil_acesso)
     if pede_comparacao(pergunta):
-        analise = _preparar_comparacao(pergunta, escopo, papeis_escolhidos)
+        analise = _preparar_comparacao(pergunta, escopo, papeis_escolhidos, perfil_acesso=perfil_acesso)
         if analise is not None:
             return analise
     if pede_exigencias(pergunta):
-        return _preparar_exigencias(pergunta, escopo, papeis_escolhidos)
+        return _preparar_exigencias(pergunta, escopo, papeis_escolhidos, perfil_acesso=perfil_acesso)
     if pede_completude(pergunta):
-        return _preparar_completude(pergunta, escopo)
+        return _preparar_completude(pergunta, escopo, perfil_acesso=perfil_acesso)
     return None
 
 
-def _nao_varridos(escopo: Optional[Collection[str]], arquivos: Sequence[str]) -> List[Dict[str, str]]:
-    if escopo is None:
-        return []
+def _nao_varridos(
+    escopo: Optional[Collection[str]],
+    arquivos: Sequence[str],
+    perfil_acesso: Optional[str] = None,
+) -> List[Dict[str, str]]:
+    bloqueados = set(arquivos_bloqueados_rbac(escopo, perfil_acesso))
     saida = []
+    if escopo is None:
+        for nome in sorted(bloqueados):
+            saida.append({"arquivo": nome, "motivo": f"acesso restrito ao perfil '{perfil_acesso}' (RBAC)"})
+        return saida
     for nome in sorted(set(escopo) - set(arquivos)):
-        if nome.lower().endswith((".csv", ".json")):
+        if nome in bloqueados:
+            saida.append({"arquivo": nome, "motivo": f"acesso restrito ao perfil '{perfil_acesso}' (RBAC)"})
+        elif nome.lower().endswith((".csv", ".json")):
             saida.append({"arquivo": nome, "motivo": "planilha de dados: não tem texto para varrer (o cálculo usa o agente de dados)"})
         else:
             saida.append({"arquivo": nome, "motivo": "sem texto no índice (ainda em indexação ou não importado)"})
@@ -273,8 +284,12 @@ def _nao_varridos(escopo: Optional[Collection[str]], arquivos: Sequence[str]) ->
 # ======================================================================
 
 
-def _preparar_completude(pergunta: str, escopo: Optional[Collection[str]]) -> Analise:
-    arquivos = arquivos_indexados(escopo)
+def _preparar_completude(
+    pergunta: str,
+    escopo: Optional[Collection[str]],
+    perfil_acesso: Optional[str] = None,
+) -> Analise:
+    arquivos = arquivos_indexados(escopo, perfil_acesso=perfil_acesso)
     citados = arquivos_mencionados(pergunta, arquivos)
     tema = tema_da_pergunta(pergunta, _ignorar_nomes(citados))
     if citados:
@@ -282,7 +297,7 @@ def _preparar_completude(pergunta: str, escopo: Optional[Collection[str]]) -> An
     else:
         tipos = {a: str(metadados_do_arquivo(a).get("tipo_documento") or "") for a in arquivos}
         alvo, restricao = restringir_por_tipo(arquivos, tema, tipos)
-    v = varrer(_unidades(alvo), tema, _nao_varridos(escopo, arquivos), restricao)
+    v = varrer(_unidades(alvo), tema, _nao_varridos(escopo, arquivos, perfil_acesso), restricao)
 
     documentos: List[Document] = []
     posicao: Dict[tuple, int] = {}
@@ -398,8 +413,8 @@ def _aplicar_completude(d: Dict[str, Any], desvios, ajustes, extras, contexto) -
 # ======================================================================
 
 
-def _preparar_exigencias(pergunta: str, escopo, papeis_escolhidos) -> Analise:
-    arquivos = arquivos_indexados(escopo)
+def _preparar_exigencias(pergunta: str, escopo, papeis_escolhidos, perfil_acesso: Optional[str] = None) -> Analise:
+    arquivos = arquivos_indexados(escopo, perfil_acesso=perfil_acesso)
     papeis = papeis_do_acervo(arquivos, papeis_escolhidos)
     citados = arquivos_mencionados(pergunta, arquivos)
     refs_todas = papeis.de(REFERENCIA)
@@ -645,8 +660,8 @@ _ROTULO_REGRA = {
 _ROTULO_COLUNA = {"valor": "valor", "data": "data", "id": "identificador", "contrato": "contrato"}
 
 
-def _preparar_reconciliacao(pergunta: str, escopo, dfs) -> Analise:
-    arquivos = arquivos_indexados(escopo)
+def _preparar_reconciliacao(pergunta: str, escopo, dfs, perfil_acesso: Optional[str] = None) -> Analise:
+    arquivos = arquivos_indexados(escopo, perfil_acesso=perfil_acesso)
     planilhas = {getattr(df, "name", f"planilha_{i}"): df for i, df in enumerate(dfs)}
     citadas = arquivos_mencionados(pergunta, list(planilhas))
     alvo_planilhas = citadas or sorted(planilhas)
@@ -818,8 +833,8 @@ def _secao_reconciliacao(d: Dict[str, Any]) -> List[str]:
 # ======================================================================
 
 
-def _preparar_comparacao(pergunta: str, escopo, papeis_escolhidos) -> Optional[Analise]:
-    arquivos = [a for a in arquivos_indexados(escopo)]
+def _preparar_comparacao(pergunta: str, escopo, papeis_escolhidos, perfil_acesso: Optional[str] = None) -> Optional[Analise]:
+    arquivos = [a for a in arquivos_indexados(escopo, perfil_acesso=perfil_acesso)]
     papeis = papeis_do_acervo(arquivos, papeis_escolhidos)
     citados = arquivos_mencionados(pergunta, arquivos)
     candidatos = citados if len(citados) >= 2 else (arquivos if len(arquivos) == 2 else citados)
@@ -1025,10 +1040,10 @@ def papeis_escolhidos_de(dados: Optional[Dict[str, Any]]) -> Dict[str, str]:
             if isinstance(p, dict) and p.get("origem") == "auditor"}
 
 
-def preparar_analise_segura(pergunta: str, escopo=None, papeis_escolhidos=None):
+def preparar_analise_segura(pergunta: str, escopo=None, papeis_escolhidos=None, perfil_acesso: Optional[str] = None):
     """`(analise, falha)`: a falha da análise não vira consulta comum em silêncio — vira aviso no parecer."""
     try:
-        return preparar_analise(pergunta, escopo, papeis_escolhidos), None
+        return preparar_analise(pergunta, escopo, papeis_escolhidos, perfil_acesso=perfil_acesso), None
     except Exception as e:
         print(f"[analises] FALHA ao preparar a análise: {type(e).__name__}: {e}")
         return None, (f"A pergunta pede uma análise do acervo inteiro (varredura, exigências ou reconciliação), mas ela "

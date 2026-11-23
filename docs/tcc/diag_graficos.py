@@ -225,15 +225,17 @@ H_GTES = 232
 
 def g_testes(c, w, h):
     x0, x1, y0, y1 = 34, w - 8, 52, h - 34
-    _eixo_y(c, x0, y0, x1, y1, 220, 40, lambda v: f"{v:g}")
+    _eixo_y(c, x0, y0, x1, y1, 440, 80, lambda v: f"{v:g}")
     dados = [("11/09", 41, 2), ("17/09", 48, 2), ("02/10", 51, 2), ("08/10", 74, 2), ("13/10", 102, 2),
-             ("04/11", 107, 2), ("10/11", 170, 0), ("11/11\n(etapa 4)", 187, 0), ("11/11\n(REC-9)", 209, 0)]
+             ("04/11", 107, 2), ("10/11", 170, 0), ("11/11\n(etapa 4)", 187, 0), ("11/11\n(REC-9)", 209, 0),
+             ("17/11\n(vig.)", 285, 0), ("18/11\n(#5)", 310, 0), ("22/11\n(#1,4,5)", 387, 0), ("22/11\n(etapa 7)", 421, 0),
+             ("22/11\n(config.)", 427, 0)]
     gw = (x1 - x0) / len(dados)
-    bw = gw - 14
+    bw = gw - 8
     for i, (dt, ok, falha) in enumerate(dados):
-        bx = x0 + i * gw + 7
-        h_ok = (y1 - y0) * ok / 220
-        h_f = (y1 - y0) * falha / 220
+        bx = x0 + i * gw + 4
+        h_ok = (y1 - y0) * ok / 440
+        h_f = (y1 - y0) * falha / 440
         _barra(c, bx, y0, bw, h_ok, VERDE)
         if falha:
             _barra(c, bx, y0 + h_ok, bw, max(h_f, 2.2), VERMELHO)
@@ -245,7 +247,7 @@ def g_testes(c, w, h):
 
 
 # ------------------------------------------------------------------ linha do tempo / fases
-H_TEMPO = 284
+H_TEMPO = 347
 
 
 def linha_do_tempo(c, w, h):
@@ -268,6 +270,9 @@ def linha_do_tempo(c, w, h):
         ("Etapa 2: dossiê selado e tela do registro", date(2026, 10, 8), date(2026, 11, 4), VERDE),
         ("Etapa 3: parecer estruturado e relevância", date(2026, 11, 4), date(2026, 11, 10), VERDE),
         ("Etapa 4, REC-9 e pastas de conversas", date(2026, 11, 10), date(2026, 11, 11), VERDE),
+        ("Vigência temporal e norma fora do acervo", date(2026, 11, 11), date(2026, 11, 18), VERDE),
+        ("Etapas 5 e 6: análises do acervo inteiro", date(2026, 11, 18), date(2026, 11, 22), VERDE),
+        ("Etapa 7: governança de dados e LGPD", date(2026, 11, 22), date(2026, 11, 23), VERDE),
     ]
     topo = h - 40
     lh = 21
@@ -296,10 +301,10 @@ def linha_do_tempo(c, w, h):
     commits = (["2026-03-05"] + ["2026-03-06"] * 3 + ["2026-03-08"] * 5 + ["2026-03-31", "2026-04-01", "2026-05-04", "2026-05-05", "2026-05-06",
                "2026-05-27", "2026-06-04", "2026-06-15", "2026-06-15", "2026-06-16", "2026-08-19", "2026-08-19", "2026-09-05", "2026-09-06",
                "2026-09-12", "2026-09-12", "2026-09-16", "2026-09-17", "2026-09-24", "2026-10-02", "2026-10-08", "2026-10-08",
-               "2026-10-13", "2026-11-04", "2026-11-11", "2026-11-11"])
-    assert len(commits) == 35, len(commits)
+               "2026-10-13", "2026-11-04", "2026-11-11", "2026-11-11", "2026-11-18", "2026-11-22", "2026-11-23"])
+    assert len(commits) == 38, len(commits)
     yc = 12
-    rotulo(c, 6, yc - 2, "35 commits (um ponto por commit)", 7.0, align="l", cor=black)
+    rotulo(c, 6, yc - 2, "38 commits (um ponto por commit)", 7.0, align="l", cor=black)
     n_rep = {}
     for s in commits:
         y_, m_, d_ = (int(x) for x in s.split("-"))

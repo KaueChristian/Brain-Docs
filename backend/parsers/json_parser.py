@@ -1,18 +1,15 @@
-import os
-import time
-import json
-
 from parsers.models.base_parser import BaseParser
 from parsers.models.exceptions import InvalidAgentError
 from data_processing.file_loaders import load_json
-from langchain_community.docstore.document import Document
 from data_processing.chunker import inject_audit_metadata
-from data_processing.vector_ops import get_parent_document_retriever, get_vector_store
-from core.config import settings
+from data_processing.vector_ops import (
+    delete_file_from_retriever,
+    get_parent_document_retriever,
+)
 
 
 class JSONAgent(BaseParser):
-    def __init__(self, file):
+    def __init__(self, file, nivel_acesso=None):
         super().__init__(file)
 
         extension = file.filename.split(".")[-1].lower()
@@ -21,14 +18,14 @@ class JSONAgent(BaseParser):
 
         self.file_stream = file.file
         self.filename = file.filename
+        self.nivel_acesso = nivel_acesso
 
     def process(self, verificar=None):
-        docs = []
+        verificar = verificar or (lambda: None)
 
         try:
             self.file_stream.seek(0)
             docs = load_json(self.file_stream)
-
         except Exception as e:
             print(f"Erro ao carregar {self.filename}: {e}")
             return {
@@ -41,47 +38,38 @@ class JSONAgent(BaseParser):
             d for d in docs
             if d.page_content and d.page_content.strip()
         ]
+        if not docs:
+            return {
+                "status": "error",
+                "message": "arquivo JSON vazio",
+                "pages_processed": 0,
+            }
 
-        docs_with_metadata = inject_audit_metadata(docs)
+        verificar()
+        docs_with_metadata = inject_audit_metadata(
+            docs, filename=self.filename, nivel_acesso=self.nivel_acesso
+        )
 
         retriever = get_parent_document_retriever()
+        # Substitui apenas este arquivo (antes o JSONAgent apagava a coleção inteira).
+        delete_file_from_retriever(retriever, self.filename)
 
-        try:
-            collection_count = (
-                len(retriever.vectorstore.get()["ids"])
-                if hasattr(retriever.vectorstore, "get")
-                else 0
-            )
-
-            if collection_count > 0:
-                retriever.vectorstore.delete_collection()
-                retriever.vectorstore = get_vector_store()
-
-                if os.path.exists(settings.PARENT_STORE_DIR):
-                    for file_name in os.listdir(settings.PARENT_STORE_DIR):
-                        if file_name.endswith(".json"):
-                            os.remove(os.path.join(settings.PARENT_STORE_DIR, file_name))
-        except Exception:
-            pass
-
+        # ING-6: removida a pausa artificial entre lotes.
         batch_size = 5
-        total_batches = (len(docs_with_metadata) + batch_size - 1) // batch_size
-
         for i in range(0, len(docs_with_metadata), batch_size):
-            batch = docs_with_metadata[i:i + batch_size]
-            current_batch_num = (i // batch_size) + 1
-
-            retriever.add_documents(batch)
-
-            if current_batch_num < total_batches:
-                time.sleep(0.2)
+            verificar()
+            retriever.add_documents(docs_with_metadata[i:i + batch_size])
+        verificar()
 
         self.docs_with_metadata = docs_with_metadata
+        meta0 = (docs_with_metadata[0].metadata or {}) if docs_with_metadata else {}
 
         return {
             "status": "success",
             "message": "documento JSON indexado com sucesso",
-            "pages_processed": len(docs_with_metadata)
+            "pages_processed": len(docs_with_metadata),
+            "nivel_acesso": meta0.get("nivel_acesso", self.nivel_acesso),
+            "lgpd_entidades_mascaradas": int(meta0.get("lgpd_entidades_mascaradas", 0) or 0),
         }
 
     def __repr__(self):

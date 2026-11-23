@@ -128,13 +128,16 @@ class DossieConsulta(BaseModel):
     # (lista vazia = auditoria sem documentos). A reexecução usa este mesmo
     # recorte. None nos dossiês anteriores ao REC-9, cuja busca era no índice inteiro.
     escopo: Optional[List[str]] = None
+    # GOV-4 (Etapa 7): perfil RBAC ativo na consulta. None = sem restrição extra
+    # (dossiês anteriores à Etapa 7 ou cliente que não informou perfil).
+    perfil_acesso: Optional[str] = None
 
 
 # Campos criados depois do selo completo (13/10). Ausentes (None), ficam FORA do
 # selo: senão todo dossiê gravado antes deles deixaria de conferir só porque o
 # modelo ganhou um campo novo. Presentes, entram — apagar um deles de um dossiê
 # novo muda o conteúdo selado e é detectado.
-_CAMPOS_POSTERIORES = ("resposta_bruta", "parecer_estruturado", "escopo")
+_CAMPOS_POSTERIORES = ("resposta_bruta", "parecer_estruturado", "escopo", "perfil_acesso")
 _PARAMETROS_POSTERIORES = ("formato_saida",)
 
 
@@ -569,6 +572,7 @@ def reexecutar_consulta(
     refs_orig = list((dossie.parecer_estruturado or {}).get("referencias_nao_evidenciadas") or [])
     # REC-9: o mesmo recorte da consulta original (None = índice inteiro, dossiê anterior).
     escopo = None if dossie.escopo is None else set(dossie.escopo)
+    perfil = dossie.perfil_acesso
 
     def _modelo():
         nonlocal llm
@@ -612,7 +616,11 @@ def reexecutar_consulta(
     formato_identico: Optional[bool] = None
 
     if dossie.destination == "TABULAR":
-        resposta_reexecutada = run_tabular_query(dossie.pergunta_original, historico_objs, escopo)["answer"]
+        resposta_reexecutada = (
+            run_tabular_query(dossie.pergunta_original, historico_objs, escopo, perfil_acesso=perfil)["answer"]
+            if perfil is not None
+            else run_tabular_query(dossie.pergunta_original, historico_objs, escopo)["answer"]
+        )
 
     elif modo == "mesmo_contexto":
         if not dossie.system_prompt:
@@ -662,7 +670,11 @@ def reexecutar_consulta(
             from ai_engine.analises import papeis_escolhidos_de, preparar_analise
 
             # A mesma análise, refeita sobre o acervo de hoje, com os papéis que o auditor tinha escolhido.
-            analise = preparar_analise(dossie.pergunta_original, escopo, papeis_escolhidos_de(analise_gravada))
+            analise = (
+                preparar_analise(dossie.pergunta_original, escopo, papeis_escolhidos_de(analise_gravada), perfil_acesso=perfil)
+                if perfil is not None
+                else preparar_analise(dossie.pergunta_original, escopo, papeis_escolhidos_de(analise_gravada))
+            )
         if analise is not None:
             from api.routes import parecer_da_analise_sem_modelo
 
@@ -689,8 +701,15 @@ def reexecutar_consulta(
         elif escopo is not None and not escopo:
             rec = None
         else:
-            rec = recuperar_documentos(query_busca, filter_query=dossie.pergunta_original, escopo=escopo)
-            rec = aplicar_versao_vigente(rec, ref, escopo, recuperar_documentos, query_busca, dossie.pergunta_original)
+            if perfil is not None:
+                buscar_com_perfil = lambda sq, filter_query=None, escopo=None: recuperar_documentos(
+                    sq, filter_query=filter_query, escopo=escopo, perfil_acesso=perfil
+                )
+                rec = recuperar_documentos(query_busca, filter_query=dossie.pergunta_original, escopo=escopo, perfil_acesso=perfil)
+                rec = aplicar_versao_vigente(rec, ref, escopo, buscar_com_perfil, query_busca, dossie.pergunta_original)
+            else:
+                rec = recuperar_documentos(query_busca, filter_query=dossie.pergunta_original, escopo=escopo)
+                rec = aplicar_versao_vigente(rec, ref, escopo, recuperar_documentos, query_busca, dossie.pergunta_original)
 
         if analise is not None:
             pass  # já refeita acima
@@ -700,13 +719,21 @@ def reexecutar_consulta(
             fontes_alteradas = bool(fontes_originais)
             prompt_identico = not prompt_orig
         elif rec.abstencao and dossie.destination == "SEMANTIC":
-            resposta_reexecutada, _ = parecer_de_abstencao(dossie.pergunta_original)
+            if perfil is not None and rec.bloqueados_rbac and not rec.candidatos:
+                from api.routes import parecer_de_bloqueio_rbac
+                resposta_reexecutada, _ = parecer_de_bloqueio_rbac(dossie.pergunta_original, perfil, rec.bloqueados_rbac)
+            else:
+                resposta_reexecutada, _ = parecer_de_abstencao(dossie.pergunta_original)
             fontes_alteradas = bool(fontes_originais)
             prompt_identico = not prompt_orig
         else:
             resultado_pandas = None
             if dossie.destination == "HYBRID":
-                resultado_pandas = run_tabular_query(dossie.pergunta_original, historico_objs, escopo)["answer"]
+                resultado_pandas = (
+                    run_tabular_query(dossie.pergunta_original, historico_objs, escopo, perfil_acesso=perfil)["answer"]
+                    if perfil is not None
+                    else run_tabular_query(dossie.pergunta_original, historico_objs, escopo)["answer"]
+                )
             prompt = montar_prompt_sintese(
                 dossie.destination, dossie.pergunta_original, historico_objs, rec.docs, resultado_pandas,
                 ref=ref, escopo=escopo, versoes=rec.versoes,

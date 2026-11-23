@@ -111,6 +111,8 @@ data/parent_store/
 data/ingest_journal/
 data/cache/
 data/audit_logs/
+data/governance_logs/
+data/runtime_settings.json
 # coordenadas das palavras (ING-9) — regeradas na ingestão
 data/coords_store/
 # backups de índice feitos antes de reindexar (VALIDATION_PROTOCOL §3)

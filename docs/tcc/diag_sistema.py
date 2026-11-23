@@ -28,10 +28,10 @@ def arquitetura(c, w, h):
     rotulo(c, xa + wa / 2 + 4, 81, "IPC", 6.8, align="l")
 
     # coluna B
-    caixa(c, xb, 262, wb, 48, "/ingest · /chat/stream · /documents · /reproducibility", "API REST + SSE", size=7.4)
-    caixa(c, xb, 176, wb, 70, "roteador · prompt do auditor · guarda-corpos · parecer.py (conferência das citações)", "Motor de IA", size=7.4)
-    caixa(c, xb, 90, wb, 70, "OCR · chunker pai–filho · metadados · busca híbrida · agente Pandas", "Processamento de dados", size=7.4)
-    caixa(c, xb, 22, wb, 44, "dossiê selado (SHA-256) · reexecução", "Registro das consultas", size=7.4)
+    caixa(c, xb, 262, wb, 48, "/ingest · /chat/stream · /documents · /reproducibility · /governance · /settings", "API REST + SSE", size=7.4)
+    caixa(c, xb, 176, wb, 70, "roteador · prompt do auditor · guarda-corpos · parecer.py (conferência das citações) · análises do acervo inteiro", "Motor de IA", size=7.4)
+    caixa(c, xb, 90, wb, 70, "OCR · chunker pai–filho · metadados · busca híbrida · agente Pandas · vigência · pseudonimização · acesso por perfil", "Processamento de dados", size=7.4)
+    caixa(c, xb, 22, wb, 44, "dossiê selado (SHA-256) · reexecução · log encadeado de governança", "Registro e governança", size=7.4)
     seta(c, xb + wb / 2, 262, xb + wb / 2, 246)
     seta(c, xb + wb / 2, 176, xb + wb / 2, 160)
     seta(c, xa + wa, 290, xb, 290, "HTTP+SSE", dupla=True, rot_dy=3, rot_size=6.4)
@@ -278,3 +278,40 @@ def dossie(c, w, h):
         caixa(c, xr + i * (xw + 4), 22, xw, 36, t, fill=fl, stroke=st, size=6.7, r=2)
         seta(c, xr + i * (xw + 4) + xw / 2, h - 220, xr + i * (xw + 4) + xw / 2, 58)
     rotulo(c, xr + wr / 2, 10, "desfechos mostrados ao auditor (mais \"Verificação indisponível\")", 6.5, cor=CINZA)
+
+
+# ------------------------------------------------------------------ 7. análises sobre o acervo inteiro
+H_ANA = 306
+
+
+def analises(c, w, h):
+    cx = 225
+    # linha 1: pergunta -> reconhecimento -> (não) pipeline comum
+    terminal(c, 8, h - 37, 112, 30, "Pergunta original do usuário", size=7.4)
+    losango(c, cx, h - 22, 150, 38, "Pede o acervo inteiro?\n(reconhecido por código)", size=7.0)
+    seta(c, 120, h - 22, cx - 75, h - 22)
+    caixa(c, 332, h - 40, 114, 36, "pipeline comum: roteador, recuperação e limiar de relevância", fill=CINZA_C, size=6.9)
+    seta(c, cx + 75, h - 22, 332, h - 22, "não", rot_size=6.6)
+    # linha 2: base comum
+    seta(c, cx, h - 41, cx, h - 56, "sim", rot_dx=11, rot_dy=-1, rot_size=6.6)
+    caixa(c, 40, h - 98, 370, 42, "unidades do acervo (artigo, parágrafo, cláusula, seção numerada), remontadas dos pais do índice; papel de cada documento: referência ou examinado",
+          "Base comum", size=7.2)
+    # linha 3: as quatro análises (código)
+    lanes = [("1 · Varredura", "lê toda unidade; o tema vira radicais"),
+             ("5 · Exigências", "levanta toda frase de obrigação da referência"),
+             ("4 · Planilha", "extrai as regras do texto e aplica a toda linha"),
+             ("4 · Documento", "pareia as seções pelo título")]
+    xs = [8, 118, 228, 338]
+    for (tit, tx), x in zip(lanes, xs):
+        caixa(c, x, h - 160, 104, 46, tx, "Código: " + tit, fill=VERDE_C, stroke=VERDE, size=6.8)
+        seta(c, x + 52, h - 98, x + 52, h - 114)
+        seta(c, x + 52, h - 160, x + 52, h - 176)
+    # linha 4: modelo
+    caixa(c, 8, h - 208, 434, 32, "uma chamada, com saída restrita ao esquema do parecer: julga o que o código levantou e redige a conclusão",
+          "Modelo (qwen2.5:7b)", fill=AZUL_C, stroke=AZUL, size=7.2)
+    seta(c, cx, h - 208, cx, h - 222)
+    # linha 5: conferência
+    caixa(c, 8, h - 262, 434, 40, "“evidenciada” só com trecho localizado no documento examinado; achados do sistema fora do esquema do modelo; desvio repetido pelo modelo descartado; contagem apurada colada à conclusão",
+          "Código: conferência", fill=VERDE_C, stroke=VERDE, size=7.0)
+    seta(c, cx, h - 262, cx, h - 276)
+    terminal(c, 60, 6, 330, 22, "parecer com a seção da análise · desvios do sistema · dossiê selado · reexecução", size=7.0)

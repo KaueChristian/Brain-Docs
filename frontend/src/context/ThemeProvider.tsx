@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { CHAVE_TEMA, ThemeContext, type Tema } from "./themeContext";
+import { CHAVE_TEMA, ThemeContext, type ModoTema, type Tema } from "./themeContext";
 
 const lerEscolha = (): Tema | null => {
   try {
@@ -54,6 +54,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [tema, setTema] = useState<Tema>(() =>
     document.documentElement.classList.contains("dark") ? "escuro" : "claro",
   );
+  const [modoTema, setModoTema] = useState<ModoTema>(() => lerEscolha() ?? "sistema");
 
   // Valor mais recente para o `alternar` ler sem depender de closure velha.
   const temaRef = useRef(tema);
@@ -99,15 +100,29 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     };
   }, [mudarPara]);
 
+  const definirModoTema = useCallback(
+    (modo: ModoTema) => {
+      setModoTema(modo);
+      try {
+        if (modo === "sistema") localStorage.removeItem(CHAVE_TEMA);
+        else localStorage.setItem(CHAVE_TEMA, modo);
+      } catch {
+        // sem armazenamento: vale só nesta sessão
+      }
+      const alvo: Tema = modo === "sistema" ? (consultaEscuro().matches ? "escuro" : "claro") : modo;
+      mudarPara(alvo);
+    },
+    [mudarPara],
+  );
+
   const alternar = useCallback(() => {
     const novo: Tema = temaRef.current === "escuro" ? "claro" : "escuro";
-    try {
-      localStorage.setItem(CHAVE_TEMA, novo);
-    } catch {
-      // sem armazenamento: vale só nesta sessão
-    }
-    mudarPara(novo);
-  }, [mudarPara]);
+    definirModoTema(novo);
+  }, [definirModoTema]);
 
-  return <ThemeContext.Provider value={{ tema, alternar }}>{children}</ThemeContext.Provider>;
+  return (
+    <ThemeContext.Provider value={{ tema, modoTema, alternar, definirModoTema }}>
+      {children}
+    </ThemeContext.Provider>
+  );
 }

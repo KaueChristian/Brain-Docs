@@ -14,12 +14,15 @@ def parte_arquitetura(L):
         "de //embeddings// são servidos pelo Ollama; e tudo o que persiste fica em arquivos locais.")
     L.diagrama("arq", "Arquitetura em camadas do Brain-Docs, toda executada no computador do auditor", S.H_ARQ,
                S.arquitetura)
-    L.p("As responsabilidades do backend se dividem em quatro pastas. A camada de API (//routes.py//) orquestra os dois "
-        "pipelines e as rotas de ingestão, consulta, documentos e registro. A camada de IA contém o cliente do "
-        "Ollama, o //prompt// do auditor e o módulo //parecer.py//, que define o esquema do parecer e confere as "
-        "citações. A camada de processamento de dados reúne o OCR, o fatiador pai–filho, o extrator de metadados, "
-        "a busca híbrida, o armazenamento das coordenadas e o agente de cálculo. Por fim, os //parsers// seguem uma "
-        "interface comum por tipo de arquivo. O {q:pilha} resume as tecnologias e o motivo de cada escolha.")
+    L.p("As responsabilidades do backend se dividem em cinco pastas. A camada de API (//routes.py//) orquestra os "
+        "pipelines e as rotas de ingestão, consulta, documentos, registro, governança e configurações. A camada de IA "
+        "contém o cliente do Ollama, o //prompt// do auditor, o módulo //parecer.py//, que define o esquema do parecer "
+        "e confere as citações, e o //analises.py//, que reconhece as perguntas sobre o acervo inteiro. A camada de "
+        "processamento de dados reúne o OCR, o fatiador pai–filho, o extrator de metadados, a busca híbrida, o "
+        "armazenamento das coordenadas, o agente de cálculo, a vigência das normas, as análises do acervo, a "
+        "pseudonimização, o controle de acesso e a eliminação de documentos. A pasta de núcleo (//core//) guarda a "
+        "configuração e o log encadeado de governança. Por fim, os //parsers// seguem uma interface comum por tipo de "
+        "arquivo. O {q:pilha} resume as tecnologias e o motivo de cada escolha.")
     L.quadro("pilha", "Tecnologias do Brain-Docs e motivo da escolha",
              ["Tecnologia", "Papel", "Por que esta"],
              [
@@ -32,7 +35,7 @@ def parte_arquitetura(L):
                  ["Pandas", "cálculo sobre planilhas", "a aritmética é do interpretador, não do modelo"],
                  ["Electron; React 19; TypeScript; Vite", "aplicativo desktop e interface", "acesso a arquivos, processo filho e execução offline que uma página web não tem"],
                  ["Tailwind 4; shadcn (Base UI); react-pdf", "estilo, componentes e leitor de PDF", "tokens de design como contrato; código dos componentes no projeto; pdf.js empacotado"],
-                 ["pytest", "testes automatizados", "209 testes ao fim de 11/11/2026"],
+                 ["pytest", "testes automatizados", "427 testes ao fim de 22/11/2026"],
              ], [4.4, 4.8, 6.8], fonte="Elaborado pelo autor (2026).")
 
     L.h3("Pipeline de ingestão", "ingestao")
@@ -124,6 +127,75 @@ def parte_arquitetura(L):
         "pega uma conclusão errada apoiada em um trecho verdadeiro; isso continua sendo do modelo, e é por isso que o "
         "gabarito continua sendo a medida.")
 
+    L.h3("Vigência das normas e normas fora do acervo", "vigencia")
+    L.p("Até 17 de novembro o índice guardava, para cada documento, a situação de vigência e o ato que o revogou, e "
+        "nada na consulta os lia. A situação passou a ser calculada na consulta, contra uma data de referência: "
+        "vigente, revogado, encerrado, ainda não vigente ou indeterminado, que é resposta válida (uma transação do "
+        "mesmo ano da norma revogadora, sem a data exata, não é decidida). A data vem de um campo da requisição, de "
+        "uma data que a própria pergunta ancora (“em 10/05/2019”), de uma data padrão definida nas configurações ou, "
+        "na falta delas, de hoje, e o parecer diz qual foi usada e de onde veio.")
+    L.p("A norma revogada vira um desvio emitido só pelo sistema, fora do esquema do modelo, com a frase do próprio "
+        "documento que registra a revogação, conferida e destacada em âmbar no leitor. Prazo encerrado e norma ainda "
+        "não vigente só são desvio quando a data foi informada; sem ela, são aviso na verificação automática. Quando "
+        "a norma revogada e a que a revogou estão na auditoria, a busca é refeita na sucessora e a versão em vigor "
+        "entra na frente do contexto. O modelo pode ignorar tudo isso, e o de 7 bilhões de parâmetros ignorou em um "
+        "cenário: concluiu que a resolução “exigia” algo sem falar da revogação. Por isso o registro não depende "
+        "dele: o desvio, a ressalva sob a conclusão e a marcação no PDF são do código.")
+    L.p("O guarda-corpo contra a premissa falsa cobria a norma citada na pergunta e ausente do contexto. O outro lado "
+        "é o fundamento do parecer ser um trecho verdadeiro que remete a uma norma cujo texto o sistema nunca leu: um "
+        "contrato que cita a Lei nº 14.133/2021, por exemplo, sem que ela esteja na auditoria. O código procura, nos "
+        "trechos da Base Normativa que conferiu, as normas citadas que a auditoria não tem (uma vez por norma, sem "
+        "repetir o que outro guarda-corpo já apontou) e emite o desvio “norma citada fora do acervo”, com a citação "
+        "localizada dentro do fundamento e destacada em âmbar.")
+
+    L.h3("Análises sobre o acervo inteiro", "analises")
+    L.p("A busca por similaridade devolve os trechos mais próximos da pergunta. Ela não responde “todas as cláusulas "
+        "sobre garantia”, “o relatório atende ao que a norma exige?” nem “todas as linhas da planilha respeitam o "
+        "contrato?”. Essas perguntas exigem ler o acervo inteiro, e a falha que importa nelas é o silêncio: o trecho "
+        "que a busca não trouxe, a exigência que o modelo esqueceu, a linha que ninguém conferiu. Por isso os "
+        "diferenciais 1, 4 e 5 foram construídos como //análises//, em que o código faz a leitura exaustiva e o "
+        "modelo só julga o que o código pôs na mesa ({f:ana}).")
+    L.diagrama("ana", "Análises sobre o acervo inteiro: o que é do código e o que é do modelo", S.H_ANA, S.analises)
+    L.p("A análise é reconhecida por código na pergunta //original// do usuário, e não pelo roteador, e passa à "
+        "frente dele: o que decide se a resposta é exaustiva não pode depender de o modelo classificar bem a "
+        "pergunta, pela mesma razão que os filtros de arquivo obedecem à pergunta original. Depois do "
+        "reconhecimento, ela usa o pipeline de sempre: uma chamada ao modelo com saída restrita ao esquema do parecer, "
+        "conferência das citações, dossiê selado e reexecução. O {q:anaq} resume o que cada análise faz.")
+    L.quadro("anaq", "Análises sobre o acervo inteiro: divisão entre o código e o modelo",
+             ["Análise", "O que o código faz", "O que o modelo faz", "O que o sistema entrega"],
+             [
+                 ["Diferencial 1: varredura completa", "lê toda unidade de todo documento da auditoria, sem o corte dos k trechos mais similares; o tema vira expressões de radicais e a norma citada na pergunta é comparada pela identidade",
+                  "redige o parecer só sobre os dispositivos achados", "seção “Varredura completa” com os termos procurados, os dispositivos lidos e cada ocorrência, com página e destaque no PDF; sem ocorrência, abstenção sem chamar o modelo"],
+                 ["Diferencial 5: exigências não evidenciadas", "levanta toda frase de obrigação dos documentos de referência, uma por frase, até 8 por consulta",
+                  "avalia cada exigência, pelo identificador", "“evidenciada” só com trecho localizado no documento examinado; cada exigência não evidenciada é um desvio, destacado no documento de referência"],
+                 ["Diferencial 4: planilha contra documento", "extrai as regras do texto por um catálogo fechado (valor global, parcelas, vigência, valor máximo por pagamento) e as aplica a todas as linhas; confere a duplicidade; não usa o agente de cálculo",
+                  "redige o parecer sobre os achados", "um desvio por regra violada, com a cláusula destacada e as linhas da planilha"],
+                 ["Diferencial 4: documento contra o modelo", "pareia as seções pelo título, sem o número de ordem",
+                  "redige o parecer sobre os achados", "desvio para a seção ausente e para o número do modelo que o par não traz"],
+             ], [2.9, 5.6, 2.8, 4.7], fonte="Elaborado pelo autor (2026), a partir de PROJECT_CONTEXT.md, seções 3 e 7.")
+    L.p("Duas peças são comuns às análises. A primeira são as //unidades//: cada página é remontada a partir dos "
+        "documentos-pai do próprio índice, desfazendo a sobreposição entre eles, e o texto é cortado em dispositivos "
+        "(artigo, parágrafo, cláusula, seção numerada); um artigo que passa de uma página para a outra vira uma "
+        "unidade só, com as duas páginas. A segunda é o //papel// de cada documento na auditoria, referência (norma, "
+        "edital, documento-modelo) ou examinado (contrato, relatório, planilha). O padrão sai do tipo e do título, e "
+        "o auditor pode trocá-lo com um clique na lista do acervo, porque só ele sabe, por exemplo, que um contrato "
+        "é a régua de um relatório.")
+    L.p("Três decisões atravessam as análises. A primeira é que a lista é do código: se o modelo levantasse as "
+        "exigências, a que ele esquecesse sumiria sem aviso, e esse é justamente o defeito que o diferencial 5 existe "
+        "para pegar. A segunda é que o julgamento é do modelo, porque decidir se um trecho evidencia uma exigência é "
+        "leitura, mas a conferência é do código, que só aceita “evidenciada” com um trecho localizado no documento "
+        "examinado, e não na cópia da exigência, que é a primeira coisa que um parecer descuidado cita. A terceira é "
+        "que os achados são desvios que só o sistema emite, fora do esquema do modelo: o desvio que o modelo repete é "
+        "descartado, e a falha de uma análise não vira uma consulta comum em silêncio, pois o parecer diz, no topo, "
+        "que a resposta não é exaustiva.")
+    L.p("No leitor, cada achado tem destaque: a ocorrência da varredura em verde, a exigência não evidenciada em "
+        "âmbar no documento de referência, a divergência da reconciliação na cláusula que a gerou e a seção ausente "
+        "no documento-modelo. A duplicidade de um identificador na planilha só existe na planilha e fica no parecer, "
+        "sem lugar no PDF. Resta o limite que o próprio projeto mediu: a conclusão em prosa do modelo pode divergir "
+        "da estrutura (contar “quatro das oito” exigências quando a avaliação marcava mais uma como evidenciada). O "
+        "sistema não reescreve o que o modelo disse; em vez disso, a contagem e a lista apuradas pelo código vão "
+        "coladas à conclusão, na verificação automática, com a marca “vale esta contagem”.")
+
     L.h3("Registro reprodutível das consultas", "registro")
     L.p("Toda consulta grava um dossiê em um arquivo JSON, somente para leitura, com pergunta e histórico, rota e "
         "justificativa do roteador, o //prompt// de sistema exato entregue ao modelo, os trechos consultados com o "
@@ -159,6 +231,35 @@ def parte_arquitetura(L):
         "no texto que o modelo escreveu antes, em vez do documento; contexto não selado no dossiê; e janela de 16 mil "
         "tokens já próxima do limite.")
 
+    L.h3("Governança de dados e LGPD", "governanca")
+    L.p("A Fase 5 do planejamento previa mascaramento de dados pessoais, controle de acesso e registro imutável. Ela "
+        "só foi implementada na Etapa 7, e com uma adaptação deliberada: como o uso é local e monousuário, e a camada "
+        "de autenticação foi removida em 14 de setembro, os controles não dependem de //login//. O {q:gov} resume o "
+        "que cada controle faz e onde fica o seu limite.")
+    L.quadro("gov", "Controles de governança de dados e seus limites",
+             ["Controle", "O que faz", "Limite assumido"],
+             [
+                 ["Pseudonimização por regras", "antes da vetorização e da gravação das coordenadas, troca CPF (formatado ou sem pontuação, sob o mesmo pseudônimo), RG, e-mail, telefone e nomes de pessoas físicas em contexto de qualificação civil por marcadores como [CPF_OCULTO_1]; preserva pessoas jurídicas, órgãos, normas, valores e datas",
+                  "um nome solto, sem qualificação civil nem CPF ou RG por perto, não é mascarado (escolha por precisão); o PDF original continua no disco, protegido pelo controle de acesso e apagado pela eliminação"],
+                 ["Acesso por perfil (RBAC)", "quatro níveis de sigilo e quatro perfis; classificação automática na ingestão; o filtro vale no índice vetorial, na busca lexical, nas análises, no cálculo sobre planilhas e no leitor (HTTP 403); documento sem classificação é tratado como restrito; reclassifica sem reindexar",
+                  "o perfil é escolhido na própria máquina e enviado na requisição: segrega a visualização, mas não substitui autenticação em ambiente multiusuário"],
+                 ["Eliminação sob demanda (art. 18, VI, da LGPD)", "remove, em lote, vetores, pais, coordenadas, cópia do arquivo e registros auxiliares e, se o auditor pedir, os dossiês; confere que não restou resíduo e emite um certificado com SHA-256",
+                  "os dossiês só saem a pedido, por serem o registro da consulta"],
+                 ["Log encadeado de governança", "grava em JSON Lines os eventos de ingestão, negação de acesso, reclassificação, reconciliação, eliminação e mudança de configuração, cada um com o //hash// da entrada anterior; nunca guarda dado pessoal cru; a cadeia é verificada na tela",
+                  "detecta edição, remoção e troca de ordem das linhas, mas não impede quem reescreve o arquivo inteiro recalculando os //hashes//"],
+             ], [3.0, 7.4, 5.6], fonte="Elaborado pelo autor (2026), a partir de PROJECT_CONTEXT.md, seções 3 e 6.")
+    L.p("A pseudonimização muda o que o modelo lê, e o de 7 bilhões de parâmetros reagiu mal na primeira rodada: tratou "
+        "o marcador de CPF como dado omitido pelo documento, e não como pseudônimo. A correção foi uma nota no //prompt//, "
+        "incluída só quando há pseudônimo no contexto, de modo que o //prompt// calibrado fica intacto nos demais casos. "
+        "Como as caixas das palavras mascaradas são fundidas, e não descartadas, o destaque no PDF continua caindo sobre "
+        "o trecho citado.")
+    L.p("A mesma etapa tratou três débitos de escala e de higiene. A leitura de todos os arquivos de pais em disco, a "
+        "cada pergunta, foi trocada por um índice em memória que percebe a mudança externa pela data de modificação do "
+        "diretório. Os pais sem fatia ativa no índice vetorial, deixados por uma purga parcial, passaram a ser "
+        "ignorados pela busca lexical e a ser removidos por uma rotina de reconciliação. E a ingestão ganhou páginas "
+        "lógicas em arquivos TXT (por quebra de página), perdeu uma espera artificial e uma limpeza destrutiva da "
+        "coleção no //parser// de JSON, e passou a conter nomes de arquivo que tentavam sair da pasta de dados.")
+
     L.h3("Interface e rastreabilidade visual", "interface")
     L.p("A interface é uma aplicação React 19 com TypeScript, empacotada pelo Vite, estilizada com Tailwind 4 e "
         "componentes do shadcn. O shadcn não é uma dependência instalada: uma ferramenta de linha de comando copia "
@@ -188,6 +289,14 @@ def parte_arquitetura(L):
     L.p("Um trecho que o sistema não localizou abre a página que o modelo indicou, sem destaque, com um aviso de que "
         "ela não foi conferida. Um desvio sem trecho, como uma lacuna ou uma citação inexistente, não tem lugar no "
         "PDF e fica só no parecer. O sistema não afirma o que não sabe: esse é o limite assumido do requisito.")
+    L.p("Em 22 de novembro, os botões de perfil e de configurações da barra lateral ganharam função real. O perfil do "
+        "auditor (nome, cargo, registro profissional, organização, área de atuação e foco) alimenta o cabeçalho do "
+        "laudo e as sugestões da tela inicial. As configurações de operação (o modelo, entre os instalados no Ollama; "
+        "o rigor da relevância, em três modos; o contexto; a ingestão e a privacidade; o tema; a abertura automática "
+        "do leitor; e a data de referência padrão) são gravadas em arquivo, aplicadas sem reiniciar o servidor e "
+        "registradas no log encadeado. O perfil e o estilo de redação chegam ao //prompt// por um bloco condicional: "
+        "no padrão ele é vazio, e o //prompt// continua byte a byte igual ao calibrado; quando preenchido, declara "
+        "que nunca se sobrepõe às regras de evidência e vai selado no dossiê, o que preserva a reprodutibilidade.")
 
     L.h3("Execução local e empacotamento", "empacotamento")
     L.p("Antes, o usuário precisava subir o servidor à mão. Hoje, o processo principal do Electron inicia, vigia e "

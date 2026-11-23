@@ -1,42 +1,91 @@
 import os
+import tempfile
 from typing import Collection, Optional
 
 import pandas as pd
 from core.config import settings
 from ai_engine.llm_client import get_llm
+from data_processing.rbac import (
+    classificar_nivel_acesso,
+    definir_nivel_planilha,
+    planilha_permitida,
+    validar_perfil,
+)
+from parsers.models.base_parser import nome_de_arquivo_seguro
 from langchain_experimental.agents.agent_toolkits import create_pandas_dataframe_agent
 
-def save_structured_file(file_bytes: bytes, filename: str) -> str:
+
+def save_structured_file(
+    file_bytes: bytes,
+    filename: str,
+    nivel_acesso: Optional[str] = None,
+) -> str:
     """
     Salva um arquivo estruturado (.csv, .json) no diretório de dados estruturados
     para ser posteriormente consultado pelo Pandas.
+
+    ING-7: o nome vindo do upload passa por `nome_de_arquivo_seguro` e checagem
+    de contenção por `os.path.realpath`, gravando via arquivo temporário +
+    `os.replace` (antes `os.path.join(STRUCTURED_DATA_DIR, filename)` permitia
+    path traversal com `../evil.csv`).
+    GOV-4: grava a classificação RBAC da planilha.
     """
     os.makedirs(settings.STRUCTURED_DATA_DIR, exist_ok=True)
-    file_path = os.path.join(settings.STRUCTURED_DATA_DIR, filename)
-    
-    with open(file_path, "wb") as f:
-        f.write(file_bytes)
-        
-    return file_path
+    seguro = nome_de_arquivo_seguro(filename)
+    base = os.path.realpath(settings.STRUCTURED_DATA_DIR)
+    destino = os.path.realpath(os.path.join(base, seguro))
+    if os.path.dirname(destino) != base:
+        raise ValueError(f"Nome de arquivo fora do diretório permitido: {filename!r}")
 
-def get_all_dataframes(escopo: Optional[Collection[str]] = None) -> list[pd.DataFrame]:
+    fd, temporario = tempfile.mkstemp(dir=base, prefix=".upload-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(file_bytes)
+        os.replace(temporario, destino)
+    except BaseException:
+        if os.path.exists(temporario):
+            os.remove(temporario)
+        raise
+
+    # Classificação RBAC da planilha (explícita ou heurística sobre amostra).
+    amostra = file_bytes[:4096].decode("utf-8", errors="ignore")
+    nivel = classificar_nivel_acesso(
+        amostra, tipo_documento="planilha", nivel_explicito=nivel_acesso, filename=seguro
+    )
+    definir_nivel_planilha(seguro, nivel)
+
+    return destino
+
+
+def get_all_dataframes(
+    escopo: Optional[Collection[str]] = None,
+    perfil_acesso: Optional[str] = None,
+) -> list[pd.DataFrame]:
     """
     Lê os arquivos CSV e JSON do diretório estruturado e os converte em DataFrames.
-    Ignora arquivos malformados ou vazios.
+    Ignora arquivos malformados, vazios ou internos (`.classificacao_rbac.json`).
 
     `escopo` (REC-9): só as planilhas da auditoria; None = todas as da pasta.
-    Sem o escopo, o agente de cálculo usava toda planilha que qualquer auditoria
-    tivesse importado — aqui a pasta era, literalmente, o acervo.
+    `perfil_acesso` (GOV-4): só as planilhas autorizadas ao perfil RBAC.
     """
+    perfil = validar_perfil(perfil_acesso)
     dfs = []
     if not os.path.exists(settings.STRUCTURED_DATA_DIR):
         return dfs
 
+    escopo_seguro = None
+    if escopo is not None:
+        escopo_seguro = set(escopo) | {nome_de_arquivo_seguro(n) for n in escopo}
+
     for filename in sorted(os.listdir(settings.STRUCTURED_DATA_DIR)):
-        if escopo is not None and filename not in escopo:
+        if filename.startswith("."):
+            continue
+        if escopo_seguro is not None and filename not in escopo_seguro:
+            continue
+        if perfil is not None and not planilha_permitida(filename, perfil):
             continue
         file_path = os.path.join(settings.STRUCTURED_DATA_DIR, filename)
-        
+
         try:
             if filename.endswith(".csv"):
                 df = pd.read_csv(file_path)
@@ -51,15 +100,19 @@ def get_all_dataframes(escopo: Optional[Collection[str]] = None) -> list[pd.Data
         except Exception as e:
             print(f"Erro ao carregar DataFrame de {filename}: {e}")
             continue
-            
+
     return dfs
 
-def get_pandas_audit_agent(escopo: Optional[Collection[str]] = None):
+
+def get_pandas_audit_agent(
+    escopo: Optional[Collection[str]] = None,
+    perfil_acesso: Optional[str] = None,
+):
     """
     Retorna uma tool/agente capaz de realizar cálculos em linguagem natural
-    sobre os DataFrames em memória (só os da auditoria, com `escopo`).
+    sobre os DataFrames em memória (só os da auditoria e autorizados pelo RBAC).
     """
-    dfs = get_all_dataframes(escopo)
+    dfs = get_all_dataframes(escopo, perfil_acesso=perfil_acesso)
     
     if not dfs:
         return None
@@ -119,12 +172,18 @@ def _agente_nao_convergiu(answer: str) -> bool:
     return any(m in baixo for m in marcadores)
 
 
-def run_tabular_query(query: str, history = None, escopo: Optional[Collection[str]] = None) -> dict:
+def run_tabular_query(
+    query: str,
+    history=None,
+    escopo: Optional[Collection[str]] = None,
+    perfil_acesso: Optional[str] = None,
+) -> dict:
     """
     Executa uma query tabular tratando a pergunta para evitar alucinações e capturando
-    os logs de execução (código python executado). `escopo`: as planilhas da auditoria.
+    os logs de execução (código python executado). `escopo`: as planilhas da auditoria;
+    `perfil_acesso`: perfil RBAC (GOV-4).
     """
-    agent = get_pandas_audit_agent(escopo)
+    agent = get_pandas_audit_agent(escopo, perfil_acesso=perfil_acesso)
     if not agent:
         return {
             "answer": "Nenhuma planilha ou dados estruturados foram importados ainda.",
@@ -133,7 +192,7 @@ def run_tabular_query(query: str, history = None, escopo: Optional[Collection[st
 
     llm = get_llm(temperature=0.0)
 
-    dfs = get_all_dataframes(escopo)
+    dfs = get_all_dataframes(escopo, perfil_acesso=perfil_acesso)
     dfs_info = []
     for df in dfs:
         name = getattr(df, "name", "DataFrame")

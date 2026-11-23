@@ -10,17 +10,24 @@ RESUMO = (
     "que roda integralmente na máquina do usuário, com modelos servidos pelo Ollama, backend em FastAPI e aplicativo "
     "desktop em Electron e React. O desenvolvimento seguiu a abordagem da Design Science Research, em ciclos de "
     "construção e avaliação de março a novembro de 2026, e cada etapa só foi dada como concluída depois de executar o "
-    "sistema de verdade. As contribuições técnicas são: a indexação pai–filho com cortes em fronteiras normativas e "
+    "sistema de verdade. O planejamento e o desenvolvimento contaram com o apoio de agentes de inteligência "
+    "artificial generativa, sob a direção e a revisão dos autores. As contribuições técnicas são: a indexação pai–filho com cortes em fronteiras normativas e "
     "coordenadas de cada palavra; a recuperação híbrida com limiar de relevância calibrado e abstenção emitida pelo "
     "próprio sistema; guarda-corpos determinísticos que conferem em código o que o modelo não garante; o parecer em "
     "JSON restrito por esquema, cujas citações são conferidas contra os documentos efetivamente lidos; um leitor de PDF "
     "que destaca o trecho citado e o motivo do desvio; e um dossiê probatório selado por SHA-256, com reexecução que "
-    "mede o determinismo. Em um corpus sintético, com gabarito de 13 perguntas repetidas três vezes, o sistema acertou "
-    "39 das 39 respostas e indicou a página correta da evidência nos 30 casos em que ela se aplica, com 310 testes "
-    "automatizados aprovados. Os resultados são indicativos, não conclusivos: o corpus é pequeno e sintético, a "
-    "medição foi feita em uma única máquina, não houve avaliação com auditores e, dos cinco diferenciais propostos, "
-    "foram concluídos o registro reprodutível e o versionamento temporal; a completude da busca e a reconciliação em "
-    "lote seguem como trabalho futuro."
+    "mede o determinismo; análises que percorrem o acervo inteiro (varredura completa de um tema, detecção de "
+    "exigências não evidenciadas e reconciliação de planilhas e de documentos), nas quais o código levanta a lista e "
+    "confere o resultado e o modelo apenas julga; e controles de governança de dados (pseudonimização de dados "
+    "pessoais antes do índice, acesso por perfil, eliminação sob demanda e registro de eventos encadeado por "
+    "SHA-256). Em um corpus sintético, com gabarito de 13 perguntas repetidas três vezes, o sistema acertou "
+    "39 das 39 respostas e indicou a página correta da evidência nos 30 casos em que ela se aplica; as análises do "
+    "acervo inteiro apontaram as lacunas e divergências plantadas no corpus, e o julgamento do modelo sobre 8 "
+    "exigências coincidiu com o gabarito. A suíte chegou a 427 testes automatizados aprovados. Os resultados são "
+    "indicativos, não conclusivos: o corpus é pequeno e sintético, a medição foi feita em uma única máquina, não "
+    "houve avaliação com auditores e as análises do acervo inteiro foram validadas em poucas consultas de resultado "
+    "conhecido. Os cinco diferenciais propostos foram implementados; o instalador e a avaliação com auditores reais "
+    "seguem como trabalho futuro."
 )
 PALAVRAS_CHAVE = ("Auditoria. Geração aumentada por recuperação. Modelos de linguagem locais. Rastreabilidade. "
                   "Reprodutibilidade.")
@@ -33,17 +40,25 @@ ABSTRACT = (
     "Brain-Docs, an audit system based on retrieval-augmented generation (RAG) that runs entirely on the user’s machine, "
     "with models served by Ollama, a FastAPI backend and a desktop application built with Electron and React. "
     "Development followed Design Science Research, in build-and-evaluate cycles from March to November 2026, and each "
-    "stage was only considered complete after the system had actually been run. The technical contributions are: "
+    "stage was only considered complete after the system had actually been run. Planning and development were "
+    "supported by generative artificial intelligence agents, under the authors’ direction and review. The technical "
+    "contributions are: "
     "parent–child indexing with cuts at normative boundaries and the coordinates of every word; hybrid retrieval with a "
     "calibrated relevance threshold and abstention issued by the system itself; deterministic guardrails that check in "
     "code what the model cannot guarantee; an opinion generated as schema-constrained JSON, whose citations are checked "
     "against the documents the model actually read; a PDF reader that highlights the cited passage and the reason for a "
-    "deviation; and an evidentiary record sealed with SHA-256, with a re-execution that measures determinism. On a "
-    "synthetic corpus, with a 13-question answer key repeated three times, the system answered 39 of 39 correctly and "
-    "pointed to the correct evidence page in all 30 applicable cases, with 310 automated tests passing. The results are "
-    "indicative rather than conclusive: the corpus is small and synthetic, measurements were made on a single machine, "
-    "no auditors evaluated the tool and, of the five proposed differentiators, the reproducible record and temporal "
-    "versioning were completed; exhaustive retrieval and batch reconciliation remain future work."
+    "deviation; an evidentiary record sealed with SHA-256, with a re-execution that measures determinism; analyses "
+    "that go through the whole collection (exhaustive scan of a topic, detection of unmet requirements and "
+    "reconciliation of spreadsheets and documents), in which the code builds the list and checks the result while the "
+    "model only judges; and data governance controls (pseudonymization of personal data before indexing, "
+    "profile-based access, on-demand erasure and an event log chained with SHA-256). On a synthetic corpus, with a "
+    "13-question answer key repeated three times, the system answered 39 of 39 correctly and pointed to the correct "
+    "evidence page in all 30 applicable cases; the whole-collection analyses flagged the gaps and divergences planted "
+    "in the corpus, and the model’s judgment of 8 requirements matched the answer key. The test suite reached 427 "
+    "passing automated tests. The results are indicative rather than conclusive: the corpus is small and synthetic, "
+    "measurements were made on a single machine, no auditors evaluated the tool and the whole-collection analyses "
+    "were validated on a few queries with known results. All five proposed differentiators were implemented; the "
+    "installer and an evaluation with real auditors remain future work."
 )
 KEYWORDS = "Auditing. Retrieval-augmented generation. Local language models. Traceability. Reproducibility."
 
@@ -52,11 +67,13 @@ SIGLAS = [
     ("API", "Application Programming Interface (interface de programação de aplicações)"),
     ("BM25", "Best Matching 25 (função de ranqueamento lexical)"),
     ("CFC", "Conselho Federal de Contabilidade"),
+    ("CPF", "Cadastro de Pessoas Físicas"),
     ("CSV", "Comma-Separated Values"),
     ("DSR", "Design Science Research"),
     ("GPU", "Graphics Processing Unit (unidade de processamento gráfico)"),
     ("HNSW", "Hierarchical Navigable Small World (índice de vizinhos aproximados)"),
     ("HTTP", "Hypertext Transfer Protocol"),
+    ("IA", "Inteligência Artificial"),
     ("IPC", "Inter-Process Communication (comunicação entre processos)"),
     ("JSON", "JavaScript Object Notation"),
     ("LGPD", "Lei Geral de Proteção de Dados Pessoais"),
@@ -67,6 +84,7 @@ SIGLAS = [
     ("PDF", "Portable Document Format"),
     ("PDR", "Parent Document Retrieval (recuperação de documento-pai)"),
     ("RAG", "Retrieval-Augmented Generation (geração aumentada por recuperação)"),
+    ("RBAC", "Role-Based Access Control (controle de acesso por perfil)"),
     ("REST", "Representational State Transfer"),
     ("SHA-256", "Secure Hash Algorithm de 256 bits"),
     ("SSE", "Server-Sent Events"),
@@ -132,6 +150,7 @@ def parte_introducao(L):
         "implementar o pipeline de ingestão: extração de texto com OCR condicional, indexação pai–filho em fronteiras normativas, captura de coordenadas e metadados por regras",
         "implementar o pipeline de consulta: roteamento, recuperação híbrida com limiar de relevância, abstenção, guarda-corpos determinísticos e parecer estruturado com citações conferidas",
         "implementar a rastreabilidade visual (leitor de PDF com destaque e motivo) e o registro reprodutível das consultas (dossiê selado, laudo e reexecução)",
+        "implementar análises que percorrem o acervo inteiro (varredura completa de um tema, detecção de exigências não evidenciadas e reconciliação de planilhas e de documentos) e controles de governança de dados voltados à LGPD",
         "validar cada etapa com execução real do sistema, medindo precisão, abstenção, estabilidade do índice e desempenho",
         "documentar os artefatos, as decisões e os limites do trabalho, de modo que outra pessoa possa continuá-lo",
     ])
@@ -139,15 +158,22 @@ def parte_introducao(L):
     L.h2("Delimitação do escopo")
     L.p("O trabalho trata de um aplicativo desktop monousuário para Windows, que roda no computador do auditor. "
         "Entram no escopo a ingestão de PDF (nativo e escaneado), TXT, CSV e JSON, a consulta com citação de arquivo e "
-        "página, o cálculo sobre planilhas, a conferência visual das citações e o registro reprodutível das respostas. "
-        "Ficam fora, por decisão registrada no projeto: integração direta com sistemas de gestão, //fine-tuning// de "
-        "modelo próprio, interface em outros idiomas, implantação multiusuário ou em nuvem e controle de acesso por "
-        "perfil. Os controles da LGPD além da execução local (mascaramento de dados pessoais, rotina de exclusão) e o "
-        "instalador distribuível também não foram implementados, e são tratados como trabalho futuro na seção "
-        "{s:conclusao}.")
+        "página, o cálculo sobre planilhas, a conferência visual das citações, o registro reprodutível das respostas, "
+        "as análises que percorrem o acervo inteiro e os controles de governança de dados (pseudonimização, acesso "
+        "por perfil, eliminação sob demanda e registro encadeado de eventos). Ficam fora, por decisão registrada no "
+        "projeto: integração direta com sistemas de gestão, //fine-tuning// de modelo próprio, interface em outros "
+        "idiomas, implantação multiusuário ou em nuvem e a autenticação de usuários: o perfil de acesso é escolhido "
+        "na própria máquina e não substitui um //login//. O instalador distribuível também não foi implementado, e é "
+        "tratado como trabalho futuro na seção {s:conclusao}.")
     L.p("A validação usa um corpus sintético, construído para ter gabarito conhecido, e documentos de material "
         "didático. Nenhum documento real de cliente foi usado. Por isso os resultados descrevem o comportamento do "
         "sistema nesse corpus e não devem ser lidos como estimativa de desempenho em auditorias reais.")
+
+    L.h2("Declaração sobre o uso de inteligência artificial")
+    L.p("O planejamento e o desenvolvimento do Brain-Docs, assim como o rascunho deste texto, foram feitos com o apoio "
+        "de agentes de inteligência artificial (IA) generativa, o Claude Code e o Antigravity com modelos Gemini, sob "
+        "a direção e a revisão dos autores, que respondem pelo conteúdo. A seção {s:uso_ia} detalha o que coube aos "
+        "agentes e o que coube aos autores, e a seção {s:limites} trata o fato como limitação do trabalho.")
 
     L.h2("Estrutura do trabalho")
     L.p("Além desta introdução, o texto se organiza em quatro seções. A seção {s:problema} descreve o problema e "
@@ -215,16 +241,18 @@ def parte_problema(L):
     L.quadro("dif", "Os cinco diferenciais do projeto e seu estado em novembro de 2026",
              ["#", "Diferencial", "O que garante", "Estado"],
              [
-                 ["1", "Completude", "busca exaustiva sobre um tema (“todas as cláusulas sobre X”), não só os k trechos mais similares", "não iniciado"],
+                 ["1", "Completude", "busca exaustiva sobre um tema (“todas as cláusulas sobre X”), não só os k trechos mais similares", "concluído e validado ao vivo em 22/11/2026: o sistema lê todo dispositivo de todo documento da auditoria, informa o que procurou e o que leu e destaca cada ocorrência no PDF"],
                  ["2", "Versionamento temporal", "noção de vigência e revogação, aplicando a versão da norma vigente na data da transação", "concluído e validado ao vivo em 17/11/2026: a situação é calculada na consulta contra a data da transação, e a norma revogada vira desvio com o trecho destacado no PDF"],
                  ["3", "Determinismo e reprodutibilidade", "toda resposta registrada, rastreável e reexecutável, com selo de integridade", "concluído e validado ao vivo (backend e tela)"],
-                 ["4", "Reconciliação em lote", "checar todas as linhas de uma planilha contra a norma e comparar documento com documento", "não iniciado"],
-                 ["5", "Ceticismo ativo", "sinalizar o que a norma exige e não está evidenciado; apontar citação que não existe na base", "parcial: citação inexistente na pergunta e norma citada no fundamento e ausente da auditoria detectadas em código (validado ao vivo em 18/11/2026); a detecção do que a norma exige e não está evidenciado não foi feita"],
+                 ["4", "Reconciliação em lote", "checar todas as linhas de uma planilha contra a norma e comparar documento com documento", "concluído e validado ao vivo em 22/11/2026: as regras saem do texto do documento e o código as aplica a todas as linhas; as seções de um relatório são pareadas com as do documento-modelo"],
+                 ["5", "Ceticismo ativo", "sinalizar o que a norma exige e não está evidenciado; apontar citação que não existe na base", "concluído: citação inexistente e norma citada fora do acervo detectadas em código (18/11/2026); exigência da norma não evidenciada no documento examinado apontada pelo sistema (validado ao vivo em 22/11/2026)"],
              ], [0.8, 3.4, 7.2, 4.6], fonte="Elaborado pelo autor (2026), com base em PROJECT_CONTEXT.md, seções 2 e 3.")
-    L.p("Dois desses diferenciais, o 3 e a parte do 5 que trata da citação inexistente, são os que sustentam a "
-        "contribuição do trabalho, por serem os que mais diretamente respondem às falhas do {q:falhas}. O diferencial "
-        "1 e o 4 exigem engenharia nova, e não correção do que existia, e permanecem não iniciados na "
-        "data de fechamento deste trabalho; os limites decorrentes são discutidos na seção {s:limites}.")
+    L.p("Os cinco diferenciais estão implementados e foram validados ao vivo em corpus sintético. Dois deles, o 3 e "
+        "a parte do 5 que trata da citação inexistente, sustentam a contribuição do trabalho, por serem os que mais "
+        "diretamente respondem às falhas do {q:falhas}. O 1, o 4 e a detecção de ausência do 5 exigiram engenharia "
+        "nova, e não correção do que existia: a leitura do acervo inteiro, e não só dos trechos mais similares. "
+        "Entraram por último, em 21 e 22 de novembro de 2026, e foram validados em menos cenários que as etapas "
+        "anteriores; os limites decorrentes são discutidos na seção {s:limites}.")
 
     L.h2("Questão de pesquisa e critérios de aceite")
     L.p("A questão que orienta o trabalho é: //como projetar um sistema de auditoria documental baseado em RAG, "

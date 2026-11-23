@@ -30,13 +30,13 @@ def parte_artefatos(L):
              ["Categoria", "Artefato", "Papel na jornada"],
              [
                  ["Planejamento", "documentacao_projeto/BRAINDOCS.docx e seis guias de fase (PDF)", "problema, escopo do MVP, arquitetura planejada, requisitos e roteiro das seis fases"],
-                 ["Contexto vivo", "PROJECT_CONTEXT.md (cerca de mil linhas)", "fonte única de verdade: o que o sistema deve ser, o que é (com evidência) e o que falta; decisões e changelog"],
+                 ["Contexto vivo", "PROJECT_CONTEXT.md (cerca de 1.300 linhas)", "fonte única de verdade: o que o sistema deve ser, o que é (com evidência) e o que falta; decisões e changelog"],
                  ["Método", "docs/VALIDATION_PROTOCOL.md; habilidade validar-etapa; CLAUDE.md e AGENTS.md", "checklist de validação; instruções aos agentes de IA para ler e manter o contexto"],
                  ["Comunicação", "docs/ROTEIRO_APRESENTACAO.md; Brain-Docs - Artefatos.pdf (48 páginas)", "roteiro de apresentação e compilado de planejamento, estado, protocolo, manual e evidências (set/2026)"],
-                 ["Código", "backend/ (55 arquivos Python); frontend/src e electron/ (75 arquivos TypeScript)", "sistema em si: API, pipelines, parecer, dossiê, interface e casca desktop"],
-                 ["Testes", "backend/tests/ (20 arquivos de teste, 310 testes)", "regressão automatizada e testes de contrato entre backend e tela"],
-                 ["Medição", "backend/tools/ (8 //scripts//); data/cache/ (arquivos JSON de medição)", "calibração, comparação de modelos, métricas do índice, OCR com verdade conhecida"],
-                 ["Dados de validação", "corpus sintético (contrato, edital, resolução); gabarito de 13 perguntas", "base com resposta conhecida, usada em todas as etapas"],
+                 ["Código", "backend/ (54 arquivos Python, fora os testes); frontend/src e electron/ (82 arquivos TypeScript)", "sistema em si: API, pipelines, parecer, dossiê, interface e casca desktop"],
+                 ["Testes", "backend/tests/ (27 arquivos de teste, 427 testes)", "regressão automatizada e testes de contrato entre backend e tela"],
+                 ["Medição", "backend/tools/ (13 //scripts//); data/cache/ (arquivos JSON de medição)", "calibração, comparação de modelos, métricas do índice, OCR com verdade conhecida, validações ao vivo em acervo isolado"],
+                 ["Dados de validação", "corpus sintético (contrato, edital, resoluções, documento-modelo, relatório e planilha); gabarito de 13 perguntas", "base com resposta conhecida, usada em todas as etapas"],
                  ["Registro", "dossiês de consulta (JSON selado); laudos em PDF", "prova de como cada resposta foi produzida"],
                  ["Interface", "aplicativo Electron; capturas de tela", "demonstração e verificação visual"],
                  ["Diagramas", "arquitetura, ingestão, consulta, PDR, conferência, dossiê; UML (uso, sequência, estados, classes); armazenamento; cronograma", "explicam o sistema e a jornada"],
@@ -55,7 +55,7 @@ def parte_artefatos(L):
                  ["2. Motor óptico (OCR)", "OCR com OpenCV e docTR", "docTR implementado; o pré-processamento com OpenCV só foi implementado na Etapa 3 (correção de inclinação)"],
                  ["3. Automação agêntica determinística", "roteador e agente Pandas", "implementada; um defeito grave do agente de cálculo, ausente do roteiro, foi corrigido em setembro"],
                  ["4. Cognição de auditor e engenharia de prompt", "prompt fiduciário com NBC TA 200 e 240", "estava desligado do fluxo real até setembro; religado e, depois, evoluído para saída estruturada"],
-                 ["5. Governança LGPD e logging", "mascaramento, controle de acesso, log imutável", "não implementada, exceto o registro reprodutível, adiantado para a Etapa 2"],
+                 ["5. Governança LGPD e logging", "mascaramento, controle de acesso, log imutável", "implementada na Etapa 7 (22/11/2026), com adaptação ao uso monousuário: pseudonimização por regras, acesso por perfil sem //login//, eliminação sob demanda e log encadeado por SHA-256; o registro reprodutível foi adiantado para a Etapa 2"],
                  ["6. Interface e rastreabilidade visual", "interface web com destaque no PDF", "implementada como aplicativo desktop (Electron), com leitor, destaque e motivo do desvio"],
              ], [4.2, 4.6, 7.2], fonte="Elaborado pelo autor (2026), a partir dos guias de fase e de PROJECT_CONTEXT.md, seção 4.")
     L.p("Três decisões revistas pelo caminho merecem registro. A arquitetura em nuvem do documento original (um modelo "
@@ -180,13 +180,18 @@ def parte_conclusao(L):
         "corretas no gabarito. A rastreabilidade visual foi realizada e validada no aplicativo real, com o destaque "
         "caindo no trecho certo em 6 de 6 casos e o motivo do desvio ao lado. O registro reprodutível foi concluído, "
         "com a reexecução devolvendo “nada mudou” em 7 de 7 verificações depois da descoberta e da correção do efeito "
-        "dos caches. E cada etapa foi validada com o sistema real, o que revelou defeitos que a revisão de código e "
+        "dos caches. As análises sobre o acervo inteiro foram realizadas: a varredura achou as 20 ocorrências no edital, a "
+        "reconciliação apontou as 5 divergências plantadas nas linhas certas e o julgamento do modelo sobre as 8 "
+        "exigências coincidiu com o gabarito. Os controles de governança de dados foram implementados e validados no "
+        "aplicativo real, sem dado pessoal cru nos índices, com HTTP 403 para o perfil sem acesso e zero resíduo "
+        "depois da eliminação. E cada etapa foi validada com o sistema real, o que revelou defeitos que a revisão de código e "
         "a suíte de testes não mostravam.")
     L.h2("Contribuições")
     L.p("A contribuição do trabalho é mais de engenharia e de método do que de algoritmo. Em engenharia, mostrar que "
         "uma ferramenta de auditoria com modelo local pode ser construída de modo que o que importa seja garantido "
         "por código, e não por instrução ao modelo: a abstenção por limiar calibrado, a conferência das citações "
-        "contra o que o modelo leu, o guarda-corpo contra a premissa falsa e o selo do dossiê são verificações que "
+        "contra o que o modelo leu, o guarda-corpo contra a premissa falsa, o selo do dossiê e, nas análises do acervo inteiro, a lista do que procurar "
+        "e a conferência do que foi achado são verificações que "
         "o modelo não pode esquecer. Em método, a prática de registrar para cada etapa a medição antes e depois, de "
         "provar os testes por mutação e de tratar a execução real como condição de conclusão, junto com um documento de "
         "contexto único que permitiu o trabalho com vários agentes de IA. E, como achado empírico, a descoberta de que "
@@ -194,20 +199,20 @@ def parte_conclusao(L):
         "inferência, e a forma de neutralizá-los.")
     L.h2("Limitações")
     L.p("As limitações estão detalhadas na seção {s:limites}. As principais são o corpus sintético e pequeno, a medição "
-        "em uma única máquina, a ausência de avaliação com auditores reais e a existência de diferenciais não "
-        "implementados. Por isso, a resposta à questão de pesquisa vale para o escopo medido: o sistema se comporta como "
+        "em uma única máquina, a ausência de avaliação com auditores reais, o apoio de agentes de IA ao planejamento "
+        "e ao desenvolvimento (seção {s:uso_ia}) e a validação das análises do acervo inteiro em poucas "
+        "consultas de resultado conhecido. Por isso, a resposta à questão de pesquisa vale para o escopo medido: o sistema se comporta como "
         "projetado em um corpus controlado, e isso é condição necessária, mas não suficiente, para afirmar que ele serve "
         "a auditorias reais.")
     L.h2("Trabalhos futuros")
-    L.p("O roteiro do projeto já registra os próximos passos, que podem ser agrupados como segue:")
+    L.p("Concluídas as sete etapas do roteiro, os próximos passos registrados no projeto podem ser agrupados como segue:")
     L.alineas([
-        "completude e ceticismo ativo (Etapa 5): busca exaustiva sobre um tema, para responder “todas as cláusulas sobre X, sem exceção”, e detecção sistemática de ausência, apontando o que a norma exige e não está evidenciado",
-        "reconciliação em lote (Etapa 6): conferir todas as linhas de uma planilha contra a norma e comparar um relatório com um documento-modelo, seção a seção, aproveitando o leitor visual para mostrar as divergências",
-        "campo de data da transação na tela e herança dessa data entre as perguntas de uma conversa, que completariam o uso do versionamento temporal, já implementado no servidor",
-        "governança de dados (Etapa 7): controle de acesso por perfil, mascaramento de dados pessoais, rotina de exclusão sob demanda e remoção do índice dos documentos de auditorias excluídas",
+        "análises do acervo inteiro com mais alcance: sinônimos na varredura, regras de reconciliação além do catálogo fechado e um modelo maior para julgar as exigências, medido contra um gabarito mais extenso",
+        "herança da data da transação entre as perguntas de uma conversa, que completaria o uso do versionamento temporal (a data padrão já pode ser definida nas configurações)",
+        "governança em ambiente multiusuário: autenticação de usuários, que o desenho monousuário dispensa, e um modelo estatístico local de reconhecimento de nomes, se o caso de uso exigir mascaramento irrestrito; e a remoção automática do índice dos documentos que só uma auditoria excluída usava",
         "empacotamento: detecção do Ollama e download dos modelos na primeira execução, e instalador com o backend congelado, que deve também fixar a configuração do cache de que depende o determinismo",
         "avaliação com auditores reais, em corpus de documentos reais e em maior escala, com métricas de utilidade e de esforço, e comparação com modelos maiores quando o hardware permitir",
-        "fortalecimento do registro: encadeamento ou assinatura dos dossiês, para detectar também a edição com recálculo do //hash//, e política de segurança de conteúdo na interface",
+        "fortalecimento do registro: encadeamento ou assinatura dos dossiês e uma chave externa na cadeia do log de governança, para detectar também a edição com recálculo do //hash//, e política de segurança de conteúdo na interface",
     ])
     L.p("Se esses passos forem dados, o Brain-Docs sairá do estágio de demonstrador técnico para o de ferramenta de "
         "uso real. Até lá, o que este trabalho entrega é um sistema que cita o que leu, se abstém quando não sabe e "
@@ -338,6 +343,14 @@ ROTAS = [
     ["GET", "/api/documents", "lista os documentos do acervo e o estado de indexação"],
     ["GET", "/api/documents/file?filename=", "entrega a cópia indexada do PDF (somente PDF; sem cache; com verificação de contenção do caminho)"],
     ["DELETE", "/api/documents?filename=", "cancela a indexação, se em curso, e apaga índice, pais, coordenadas e cópia"],
+    ["GET", "/api/documents/papeis", "papel padrão de cada documento nas análises (referência ou examinado)"],
+    ["PATCH", "/api/documents/classificacao", "reclassifica o nível de sigilo de um documento, sem reindexar"],
+    ["POST", "/api/governance/erasure", "elimina documentos em lote, confere o resíduo e emite o certificado com SHA-256"],
+    ["GET", "/api/governance/logs", "lista o log de governança e verifica a cadeia SHA-256"],
+    ["POST", "/api/governance/reconcile-orphans", "remove pais, filhos e coordenadas órfãos do índice"],
+    ["GET", "/api/settings", "lê as configurações de operação e o perfil de atuação"],
+    ["PATCH", "/api/settings", "altera as configurações, aplica sem reiniciar e registra no log encadeado"],
+    ["POST", "/api/settings/reset", "restaura as configurações calibradas"],
     ["GET", "/api/status", "estado do backend, do Ollama e dos modelos em uso"],
     ["POST", "/api/chat", "consulta síncrona (usada por ferramentas de medição)"],
     ["POST", "/api/chat/stream", "consulta em streaming (SSE: status, token, done, error); usada pela tela"],
@@ -351,25 +364,32 @@ ESTRUTURA = """Brain-Docs/
   backend/
     api/          routes.py (rotas e orquestração), janela.py (orçamento), models.py
     ai_engine/    llm_client.py (Ollama), prompts.py (prompt do auditor),
-                  parecer.py (esquema do parecer e conferência das citações)
+                  parecer.py (esquema do parecer e conferência das citações),
+                  analises.py (reconhece as perguntas sobre o acervo inteiro)
+    core/         config.py, runtime_settings.py (configurações em execução),
+                  audit_logger.py (log de governança encadeado)
     data_processing/
                   ocr_pipeline.py, preprocessamento_ocr.py, chunker.py,
                   metadata_extractor.py, vector_ops.py (busca híbrida),
                   coord_store.py, reproducibility.py, ingest_control.py,
-                  document_ops.py, pandas_calc.py, token_utils.py
+                  document_ops.py, pandas_calc.py, token_utils.py,
+                  vigencia.py, vigencia_acervo.py, unidades.py, papeis.py,
+                  completude.py, exigencias.py, reconciliacao.py,
+                  ner_masking.py, rbac.py, erasure.py
     parsers/      PDFAgent, TXTAgent e o parser base
     tools/        scripts de medição e operação
-    tests/        20 arquivos de teste (310 testes)
+    tests/        27 arquivos de teste (427 testes)
   frontend/
     electron/     main.ts, backend.ts (gerência do backend), preload.ts,
                   conversas.ts, ipc/
     src/
-      features/   home/ (conversa), visualizador/ (leitor), registro/ (dossiê)
+      features/   home/ (conversa), visualizador/ (leitor), registro/ (dossiê),
+                  governanca/, perfil/, configuracoes/
       components/ ui/ (componentes shadcn), Marca.tsx
       context/    auditoria aberta, leitor, tema, barra lateral
       services/   apiService, auditService, documentService, fileService
   data/           chromadb_store, parent_store, coords_store, raw_pdfs,
-                  structured, audit_logs, ingest_journal, cache (JSON de
+                  structured, audit_logs, governance_logs, ingest_journal, cache (JSON de
                   medição), user_data (auditorias e conversas)
   docs/           VALIDATION_PROTOCOL.md, ROTEIRO_APRESENTACAO.md,
                   tcc/ (este documento e o gerador)

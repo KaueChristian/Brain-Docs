@@ -319,14 +319,23 @@ def _carimbo(pasta: str) -> Tuple[int, int]:
 _cache: Dict[str, Any] = {"carimbo": None, "por_arquivo": {}, "metas": {}}
 
 
+def _carimbo_docstore(docstore):
+    """REC-5: usa o contador em memória `docstore.versao` em O(1) em vez de `os.scandir` O(n)."""
+    if hasattr(docstore, "versao"):
+        return ("v", id(docstore), docstore.versao)
+    return _carimbo(docstore.path)
+
+
 def _carregar(docstore) -> None:
-    carimbo = _carimbo(docstore.path)
+    carimbo = _carimbo_docstore(docstore)
     if _cache["carimbo"] == carimbo:
         return
     pais: Dict[str, List[Document]] = {}
     metas: Dict[str, Dict[str, Any]] = {}
-    for chave in list(docstore.yield_keys()):
-        doc = docstore.mget([chave])[0]
+    itens = docstore.todos_itens() if hasattr(docstore, "todos_itens") else [
+        (chave, docstore.mget([chave])[0]) for chave in list(docstore.yield_keys())
+    ]
+    for _, doc in itens:
         nome = ((doc.metadata if doc else None) or {}).get("nome_arquivo")
         if not nome:
             continue
@@ -342,13 +351,44 @@ def unidades_do_arquivo(arquivo: str) -> List[Unidade]:
     return list(_cache["por_arquivo"].get(arquivo, []))
 
 
-def arquivos_indexados(escopo: Optional[Collection[str]] = None) -> List[str]:
-    """Os arquivos com texto no índice (os da auditoria, com `escopo`), em ordem alfabética."""
+def arquivos_indexados(
+    escopo: Optional[Collection[str]] = None,
+    perfil_acesso: Optional[str] = None,
+) -> List[str]:
+    """Os arquivos com texto no índice (os da auditoria e autorizados pelo RBAC), em ordem alfabética."""
     from data_processing.ingest_control import nomes_em_indexacao
+    from data_processing.rbac import documento_permitido, validar_perfil
 
+    perfil = validar_perfil(perfil_acesso)
     _carregar(_docstore())
     ocultos = nomes_em_indexacao()
-    return sorted(n for n in _cache["por_arquivo"] if n not in ocultos and (escopo is None or n in escopo))
+    return sorted(
+        n for n in _cache["por_arquivo"]
+        if n not in ocultos
+        and (escopo is None or n in escopo)
+        and (perfil is None or documento_permitido(_cache["metas"].get(n), perfil))
+    )
+
+
+def arquivos_bloqueados_rbac(
+    escopo: Optional[Collection[str]] = None,
+    perfil_acesso: Optional[str] = None,
+) -> List[str]:
+    """Arquivos indexados no recorte cujo nível de acesso bloqueia `perfil_acesso`."""
+    from data_processing.ingest_control import nomes_em_indexacao
+    from data_processing.rbac import documento_permitido, validar_perfil
+
+    perfil = validar_perfil(perfil_acesso)
+    if perfil is None:
+        return []
+    _carregar(_docstore())
+    ocultos = nomes_em_indexacao()
+    return sorted(
+        n for n in _cache["por_arquivo"]
+        if n not in ocultos
+        and (escopo is None or n in escopo)
+        and not documento_permitido(_cache["metas"].get(n), perfil)
+    )
 
 
 def metadados_do_arquivo(arquivo: str) -> Dict[str, Any]:

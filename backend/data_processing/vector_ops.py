@@ -2,9 +2,11 @@ import os
 import json
 import math
 import re
+import shutil
+import threading
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Collection, Optional, List
+from typing import Collection, Dict, List, Optional, Set, Tuple
 
 from langchain_classic.retrievers import ParentDocumentRetriever
 from langchain_community.retrievers import BM25Retriever
@@ -12,52 +14,231 @@ from langchain_core.stores import BaseStore
 from langchain_core.documents import Document
 from langchain_chroma import Chroma
 
+from core.audit_logger import registrar_evento
 from core.config import settings
 from data_processing.chunker import get_child_splitter
 from data_processing.coord_store import remover_coordenadas
 from data_processing.ingest_control import nomes_em_indexacao
+from data_processing.rbac import (
+    documento_permitido,
+    filtro_chroma,
+    validar_perfil,
+)
 from ai_engine.llm_client import get_embeddings
 
 os.makedirs(settings.CHROMA_PERSIST_DIR, exist_ok=True)
 os.makedirs(settings.DATA_DIR, exist_ok=True)
 
-# Store para armazenamento persistente em disco (Documento Pai)
+
+def _paginas_do_documento(meta: dict) -> set:
+    """
+    Paginas cobertas por um documento-pai.
+
+    A partir da Etapa 1 um pai atravessa varias paginas (as paginas do arquivo
+    sao concatenadas antes do fatiamento, CHK-1), entao comparar apenas
+    `meta["pagina"]` passou a ser insuficiente: um pai que vai da pagina 1 a 25
+    responderia so pela pagina 1, e a busca deterministica por "o que diz a
+    pagina 20?" nao acharia nada. `paginas` traz a lista completa; os campos
+    antigos ficam como fallback para vetores gravados antes desta mudanca.
+    """
+    brutas = meta.get("paginas")
+    if brutas:
+        numeros = set()
+        for parte in str(brutas).split(","):
+            parte = parte.strip()
+            if parte.isdigit():
+                numeros.add(int(parte))
+        if numeros:
+            return numeros
+
+    try:
+        return {int(meta.get("pagina", meta.get("page")))}
+    except (ValueError, TypeError):
+        return set()
+
+
+# Store para armazenamento persistente em disco (Documento Pai) com índice em
+# memória (REC-5: elimina I/O bloqueante O(n) por consulta).
 class PersistentDocStore(BaseStore[str, Document]):
+    """
+    Armazena cada documento-pai como JSON em `self.path` e mantém em memória:
+    - `_docs`: chave -> Document (evita abrir e fazer parse de todos os JSONs a cada consulta);
+    - `_por_arquivo`: nome_arquivo -> chaves dos pais desse arquivo (O(1));
+    - `_por_pagina`: pagina -> chaves dos pais que cobrem essa página (O(1));
+    - `_versao`: contador monotônico para invalidar caches derivados (`unidades`,
+      `vigencia_acervo`) sem `os.scandir` O(n).
+
+    Coerência com modificações externas em disco (ex.: `tools/reindex.py` ou
+    testes que escrevem diretamente em `self.path`): `_sincronizar()` confere
+    `os.stat(self.path).st_mtime_ns` em O(1); se mudou fora de `mset`/`mdelete`,
+    recarrega do disco automaticamente.
+    """
+
     def __init__(self, path: str):
         self.path = path
         os.makedirs(self.path, exist_ok=True)
-        
+        self._lock = threading.RLock()
+        self._carregado = False
+        self._dir_mtime_ns: Optional[int] = None
+        self._versao = 0
+        self._docs: Dict[str, Document] = {}
+        self._por_arquivo: Dict[str, Set[str]] = {}
+        self._por_pagina: Dict[int, Set[str]] = {}
+
+    @staticmethod
+    def _copiar(doc: Document) -> Document:
+        return Document(page_content=doc.page_content, metadata=dict(doc.metadata or {}))
+
+    def _dir_stamp(self) -> Optional[int]:
+        try:
+            return os.stat(self.path).st_mtime_ns
+        except FileNotFoundError:
+            return None
+
+    def _desindexar_em_memoria(self, key: str) -> None:
+        antigo = self._docs.pop(key, None)
+        if antigo is None:
+            return
+        meta = antigo.metadata or {}
+        nome = meta.get("nome_arquivo")
+        if nome and nome in self._por_arquivo:
+            self._por_arquivo[nome].discard(key)
+            if not self._por_arquivo[nome]:
+                del self._por_arquivo[nome]
+        for p in _paginas_do_documento(meta):
+            if p in self._por_pagina:
+                self._por_pagina[p].discard(key)
+                if not self._por_pagina[p]:
+                    del self._por_pagina[p]
+
+    def _indexar_em_memoria(self, key: str, doc: Document) -> None:
+        if key in self._docs:
+            self._desindexar_em_memoria(key)
+        copia = self._copiar(doc)
+        self._docs[key] = copia
+        meta = copia.metadata or {}
+        nome = meta.get("nome_arquivo")
+        if isinstance(nome, str) and nome:
+            self._por_arquivo.setdefault(nome, set()).add(key)
+        for p in _paginas_do_documento(meta):
+            self._por_pagina.setdefault(p, set()).add(key)
+
+    def _recarregar_locked(self, stamp: Optional[int]) -> None:
+        self._docs.clear()
+        self._por_arquivo.clear()
+        self._por_pagina.clear()
+        if os.path.isdir(self.path):
+            with os.scandir(self.path) as entradas:
+                for entrada in entradas:
+                    if not entrada.name.endswith(".json") or not entrada.is_file():
+                        continue
+                    key = entrada.name[:-5]
+                    try:
+                        with open(entrada.path, "r", encoding="utf-8") as f:
+                            data = json.load(f)
+                        doc = Document(
+                            page_content=data.get("page_content", ""),
+                            metadata=data.get("metadata", {}) or {},
+                        )
+                        self._indexar_em_memoria(key, doc)
+                    except (OSError, ValueError):
+                        continue
+        self._carregado = True
+        self._dir_mtime_ns = stamp
+        self._versao += 1
+
+    def _sincronizar(self) -> None:
+        with self._lock:
+            stamp = self._dir_stamp()
+            if self._carregado and stamp == self._dir_mtime_ns:
+                return
+            self._recarregar_locked(stamp)
+
+    def invalidar_cache(self) -> None:
+        """Força recarga do disco na próxima leitura."""
+        with self._lock:
+            self._carregado = False
+            self._dir_mtime_ns = None
+
+    @property
+    def versao(self) -> int:
+        self._sincronizar()
+        return self._versao
+
     def mget(self, keys):
-        docs = []
-        for k in keys:
-            fp = os.path.join(self.path, f"{k}.json")
-            if os.path.exists(fp):
-                with open(fp, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    docs.append(Document(page_content=data.get("page_content", ""), metadata=data.get("metadata", {})))
-            else:
-                docs.append(None)
-        return docs
+        self._sincronizar()
+        with self._lock:
+            return [self._copiar(self._docs[k]) if k in self._docs else None for k in keys]
 
     def mset(self, key_value_pairs):
-        for k, v in key_value_pairs:
-            fp = os.path.join(self.path, f"{k}.json")
-            with open(fp, "w", encoding="utf-8") as f:
-                v_dict = v.dict() if hasattr(v, "dict") else {"page_content": v.page_content, "metadata": v.metadata}
-                json.dump(v_dict, f, ensure_ascii=False)
+        with self._lock:
+            self._sincronizar()
+            os.makedirs(self.path, exist_ok=True)
+            for k, v in key_value_pairs:
+                fp = os.path.join(self.path, f"{k}.json")
+                with open(fp, "w", encoding="utf-8") as f:
+                    v_dict = v.dict() if hasattr(v, "dict") else {"page_content": v.page_content, "metadata": v.metadata}
+                    json.dump(v_dict, f, ensure_ascii=False)
+                self._indexar_em_memoria(k, v)
+            self._versao += 1
+            self._dir_mtime_ns = self._dir_stamp()
 
     def mdelete(self, keys):
-        for k in keys:
-            fp = os.path.join(self.path, f"{k}.json")
-            if os.path.exists(fp):
-                os.remove(fp)
+        with self._lock:
+            self._sincronizar()
+            for k in keys:
+                fp = os.path.join(self.path, f"{k}.json")
+                if os.path.exists(fp):
+                    os.remove(fp)
+                self._desindexar_em_memoria(k)
+            self._versao += 1
+            self._dir_mtime_ns = self._dir_stamp()
 
     def yield_keys(self, prefix=None):
-        for f in os.listdir(self.path):
-            if f.endswith(".json"):
-                yield f[:-5]
+        self._sincronizar()
+        with self._lock:
+            chaves = list(self._docs.keys())
+        for k in chaves:
+            if prefix is None or k.startswith(prefix):
+                yield k
+
+    def arquivos(self) -> Set[str]:
+        """Conjunto de `nome_arquivo` presentes no store, em O(1)."""
+        self._sincronizar()
+        with self._lock:
+            return set(self._por_arquivo.keys())
+
+    def chaves_do_arquivo(self, filename: str) -> List[str]:
+        """IDs dos documentos-pai de `filename`, em O(1)."""
+        self._sincronizar()
+        with self._lock:
+            return list(self._por_arquivo.get(filename, ()))
+
+    def documentos_do_arquivo(self, filename: str) -> List[Tuple[str, Document]]:
+        """Lista `(doc_id, Document)` de `filename`, direto da memória."""
+        self._sincronizar()
+        with self._lock:
+            return [
+                (k, self._copiar(self._docs[k]))
+                for k in self._por_arquivo.get(filename, ())
+                if k in self._docs
+            ]
+
+    def chaves_da_pagina(self, page: int) -> List[str]:
+        """IDs dos documentos-pai que cobrem `page`, em O(1)."""
+        self._sincronizar()
+        with self._lock:
+            return list(self._por_pagina.get(int(page), ()))
+
+    def todos_itens(self) -> List[Tuple[str, Document]]:
+        """Todos os pares `(doc_id, Document)` em memória (sem I/O de disco)."""
+        self._sincronizar()
+        with self._lock:
+            return [(k, self._copiar(d)) for k, d in self._docs.items()]
+
 
 _store = PersistentDocStore(settings.PARENT_STORE_DIR)
+
 
 def get_vector_store() -> Chroma:
     """
@@ -82,6 +263,7 @@ def get_vector_store() -> Chroma:
         collection_metadata={"hnsw:space": settings.CHROMA_DISTANCE_METRIC},
     )
 
+
 def get_parent_document_retriever() -> ParentDocumentRetriever:
     """
     Configura e retorna o ParentDocumentRetriever.
@@ -95,7 +277,7 @@ def get_parent_document_retriever() -> ParentDocumentRetriever:
     guarda os embeddings deles) e manter o docstore.
     """
     vectorstore = get_vector_store()
-    
+
     retriever = ParentDocumentRetriever(
         vectorstore=vectorstore,
         docstore=_store,
@@ -105,8 +287,9 @@ def get_parent_document_retriever() -> ParentDocumentRetriever:
             "k": 10
         }
     )
-    
+
     return retriever
+
 
 def _pais_do_arquivo(docstore, filename: str) -> List[str]:
     """
@@ -116,6 +299,8 @@ def _pais_do_arquivo(docstore, filename: str) -> List[str]:
     apagados por uma remocao que falhou no meio); procurar so pelos filhos o
     deixaria no disco, e o BM25 continuaria a recuperar o texto dele.
     """
+    if hasattr(docstore, "chaves_do_arquivo"):
+        return docstore.chaves_do_arquivo(filename)
     encontrados: List[str] = []
     for key in list(docstore.yield_keys()):
         doc = docstore.mget([key])[0]
@@ -181,16 +366,97 @@ def delete_file_from_retriever(retriever, filename: str):
     return purgar_indice(filename, vectorstore=retriever.vectorstore, docstore=retriever.docstore)
 
 
+def _doc_ids_ativos_no_chroma(vectorstore=None) -> Set[str]:
+    """Conjunto de `doc_id` (pais) que possuem ao menos uma fatia ativa no ChromaDB."""
+    vs = vectorstore if vectorstore is not None else get_vector_store()
+    achados = vs.get(include=["metadatas"])
+    return {
+        m["doc_id"]
+        for m in (achados.get("metadatas") or [])
+        if m and m.get("doc_id")
+    }
+
+
+def reconciliar_orfaos(vectorstore=None, docstore=None) -> dict:
+    """
+    REC-7: elimina divergências entre ChromaDB, `parent_store` e `coords_store`.
+
+    - Pais no `parent_store` sem nenhuma fatia correspondente no Chroma (órfãos
+      que antes contaminavam o BM25) são apagados.
+    - Fatias no Chroma cujo `doc_id` não existe mais no `parent_store` são
+      apagadas.
+    - Pastas de coordenadas cujo arquivo não existe mais no `parent_store` são
+      removidas.
+    """
+    vs = vectorstore if vectorstore is not None else get_vector_store()
+    ds = docstore if docstore is not None else _store
+
+    chaves_pais = set(ds.yield_keys())
+    achados = vs.get(include=["metadatas"])
+    ids_chroma = achados.get("ids") or []
+    metas_chroma = achados.get("metadatas") or []
+
+    doc_ids_no_chroma: Set[str] = set()
+    filhos_orfaos: List[str] = []
+    for cid, meta in zip(ids_chroma, metas_chroma):
+        pid = (meta or {}).get("doc_id")
+        if pid:
+            doc_ids_no_chroma.add(pid)
+            if pid not in chaves_pais:
+                filhos_orfaos.append(cid)
+
+    pais_orfaos = sorted(chaves_pais - doc_ids_no_chroma)
+
+    if filhos_orfaos:
+        vs.delete(ids=filhos_orfaos)
+    if pais_orfaos:
+        ds.mdelete(pais_orfaos)
+
+    # Coordenadas órfãs (pastas cujo arquivo não consta em nenhum pai restante)
+    arquivos_ativos = ds.arquivos() if hasattr(ds, "arquivos") else set()
+    coords_removidas = 0
+    if os.path.isdir(settings.COORD_STORE_DIR):
+        for entrada in os.scandir(settings.COORD_STORE_DIR):
+            if not entrada.is_dir():
+                continue
+            arquivo_da_pasta = None
+            for sub in os.scandir(entrada.path):
+                if sub.name.endswith(".json") and sub.is_file():
+                    try:
+                        with open(sub.path, "r", encoding="utf-8") as f:
+                            arquivo_da_pasta = json.load(f).get("arquivo")
+                    except (OSError, ValueError):
+                        pass
+                    break
+            if arquivo_da_pasta and arquivo_da_pasta not in arquivos_ativos:
+                shutil.rmtree(entrada.path, ignore_errors=True)
+                coords_removidas += 1
+
+    if filhos_orfaos or pais_orfaos or coords_removidas:
+        invalidate_bm25_cache()
+
+    relatorio = {
+        "pais_orfaos_removidos": len(pais_orfaos),
+        "filhos_orfaos_removidos": len(filhos_orfaos),
+        "coordenadas_orfas_removidas": coords_removidas,
+    }
+    registrar_evento("ORPHANS_RECONCILED", relatorio)
+    return relatorio
+
+
 # =====================================================================
-# BUSCA HÍBRIDA (BM25 + ENSEMBLE) & FILTRO DETERMINÍSTICO DE PÁGINAS
+# BUSCA HÍBRIDA (BM25 + DENSA) & FILTRO DETERMINÍSTICO DE PÁGINAS
 # =====================================================================
 
 _bm25_retriever: Optional[BM25Retriever] = None
+_bm25_orfaos_ignorados: int = 0
+
 
 def invalidate_bm25_cache():
     """Invalida a instância em cache do BM25Retriever."""
-    global _bm25_retriever
+    global _bm25_retriever, _bm25_orfaos_ignorados
     _bm25_retriever = None
+    _bm25_orfaos_ignorados = 0
     print("[vector_ops] Cache do BM25 invalidado com sucesso.")
 
 
@@ -225,28 +491,44 @@ def bm25_preprocess(text: str) -> List[str]:
     return tokens
 
 
-def get_bm25_retriever(k: int = 5) -> Optional[BM25Retriever]:
+def get_bm25_retriever(k: int = 5, vectorstore=None) -> Optional[BM25Retriever]:
     """
-    Retorna ou inicializa o BM25Retriever com os Documentos Pais armazenados em disco.
-    Utiliza cache em memória para respostas de baixa latência.
+    Retorna ou inicializa o BM25Retriever com os Documentos Pais ATIVOS em memória.
 
-    Cada documento leva o ID do pai no docstore (`Document.id`): é por ele que a
-    recuperação junta a pontuação lexical com a densa do mesmo pai (REC-2).
+    - REC-5: lê do índice em memória do `PersistentDocStore` (sem abrir todos os JSONs).
+    - REC-7: filtra pais órfãos (sem nenhuma fatia no ChromaDB), impedindo que
+      restos de indexação interrompida ou purga parcial contaminem o BM25 e o IDF.
+    - Cada documento leva o ID do pai no docstore (`Document.id`): é por ele que a
+      recuperação junta a pontuação lexical com a densa do mesmo pai (REC-2).
     """
-    global _bm25_retriever
+    global _bm25_retriever, _bm25_orfaos_ignorados
     if _bm25_retriever is not None:
         _bm25_retriever.k = k
         return _bm25_retriever
 
-    keys = list(_store.yield_keys())
-    if not keys:
+    itens = _store.todos_itens() if hasattr(_store, "todos_itens") else [
+        (key, _store.mget([key])[0]) for key in list(_store.yield_keys())
+    ]
+    if not itens:
         return None
 
+    # REC-7: só pais com fatias ativas no ChromaDB alimentam o BM25.
+    ids_ativos = _doc_ids_ativos_no_chroma(vectorstore)
     docs = []
-    for key, d in zip(keys, _store.mget(keys)):
-        if d and getattr(d, "page_content", None):
-            d.id = key
-            docs.append(d)
+    orfaos = 0
+    for key, d in itens:
+        if not d or not getattr(d, "page_content", None):
+            continue
+        if key not in ids_ativos:
+            orfaos += 1
+            continue
+        d.id = key
+        docs.append(d)
+
+    _bm25_orfaos_ignorados = orfaos
+    if orfaos:
+        print(f"[vector_ops] REC-7: {orfaos} documento(s)-pai órfão(s) ignorado(s) na construção do BM25.")
+
     if not docs:
         return None
 
@@ -258,6 +540,7 @@ PAGE_REGEX = re.compile(
     r'(?:p[aá]gina|p[aá]g\.?)\s*(?:n[oº°]\.?\s*|n[uú]mero\s*)?(\d+)',
     re.IGNORECASE
 )
+
 
 def detect_page_number(query: str) -> Optional[int]:
     """Extrai o número de página explicitamente citado na pergunta, se houver."""
@@ -330,29 +613,48 @@ def _mencao_de_arquivo(fname: str, palavras_pergunta: List[str], frase_pergunta:
     return 0
 
 
-def detect_filename_mention(query: str, escopo: Optional[Collection[str]] = None) -> Optional[str]:
+def _arquivo_autorizado(nome: str, perfil: Optional[str]) -> bool:
+    """Verifica RBAC de um arquivo usando os metadados já em memória (REC-5)."""
+    if perfil is None:
+        return True
+    docs = _store.documentos_do_arquivo(nome) if hasattr(_store, "documentos_do_arquivo") else []
+    if not docs:
+        return False
+    return documento_permitido(docs[0][1].metadata, perfil)
+
+
+def detect_filename_mention(
+    query: str,
+    escopo: Optional[Collection[str]] = None,
+    perfil_acesso: Optional[str] = None,
+) -> Optional[str]:
     """
     Arquivo indexado que a pergunta cita pelo nome, ou None.
 
-    REC-4: a versão anterior aceitava qualquer palavra de 5+ letras do nome do
-    arquivo que aparecesse na pergunta. Reproduzido: "resuma o documento" e "o
-    que diz a página 3 do documento?" travavam o filtro de página em
-    `documento.pdf`, e a página pedida dos outros arquivos sumia do contexto.
-
-    `escopo` (REC-9): só os arquivos da auditoria contam; None = o índice inteiro.
+    REC-4: só o nome completo ou palavras distintivas do nome.
+    REC-5: consulta o índice em memória do `PersistentDocStore` (O(1) de I/O).
+    REC-9: só os arquivos da auditoria contam; None = o índice inteiro.
+    GOV-4: arquivos bloqueados por `perfil_acesso` ficam invisíveis.
     """
+    perfil = validar_perfil(perfil_acesso)
     palavras = _palavras_normalizadas(query)
     if not palavras:
         return None
 
     ocultos = nomes_em_indexacao()
-    nomes = set()
-    for k in list(_store.yield_keys()):
-        d = _store.mget([k])[0]
-        if d and d.metadata and d.metadata.get("nome_arquivo") and d.metadata["nome_arquivo"] not in ocultos:
-            nomes.add(d.metadata["nome_arquivo"])
+    if hasattr(_store, "arquivos"):
+        nomes = _store.arquivos() - ocultos
+    else:
+        nomes = set()
+        for k in list(_store.yield_keys()):
+            d = _store.mget([k])[0]
+            if d and d.metadata and d.metadata.get("nome_arquivo") and d.metadata["nome_arquivo"] not in ocultos:
+                nomes.add(d.metadata["nome_arquivo"])
+
     if escopo is not None:
         nomes &= set(escopo)
+    if perfil is not None:
+        nomes = {n for n in nomes if _arquivo_autorizado(n, perfil)}
 
     melhor, forca = None, 0
     for fname in sorted(nomes):
@@ -362,51 +664,37 @@ def detect_filename_mention(query: str, escopo: Optional[Collection[str]] = None
     return melhor
 
 
-def _paginas_do_documento(meta: dict) -> set:
-    """
-    Paginas cobertas por um documento-pai.
-
-    A partir da Etapa 1 um pai atravessa varias paginas (as paginas do arquivo
-    sao concatenadas antes do fatiamento, CHK-1), entao comparar apenas
-    `meta["pagina"]` passou a ser insuficiente: um pai que vai da pagina 1 a 25
-    responderia so pela pagina 1, e a busca deterministica por "o que diz a
-    pagina 20?" nao acharia nada. `paginas` traz a lista completa; os campos
-    antigos ficam como fallback para vetores gravados antes desta mudanca.
-    """
-    brutas = meta.get("paginas")
-    if brutas:
-        numeros = set()
-        for parte in str(brutas).split(","):
-            parte = parte.strip()
-            if parte.isdigit():
-                numeros.add(int(parte))
-        if numeros:
-            return numeros
-
-    try:
-        return {int(meta.get("pagina", meta.get("page")))}
-    except (ValueError, TypeError):
-        return set()
-
-
-def get_documents_by_page(page: int, filename: Optional[str] = None) -> List[Document]:
+def get_documents_by_page(
+    page: int,
+    filename: Optional[str] = None,
+    perfil_acesso: Optional[str] = None,
+) -> List[Document]:
     """
     Localiza documentos pais correspondentes a uma página específica e opcionalmente
     a um arquivo específico, com garantia determinística.
+
+    REC-5: consulta o índice reverso `_por_pagina` em memória (sem varrer disco).
+    GOV-4: respeita `perfil_acesso` quando informado.
     """
+    perfil = validar_perfil(perfil_acesso)
     results = []
-    keys = list(_store.yield_keys())
     norm_filter_file = _normalize_str(filename) if filename else None
     ocultos = nomes_em_indexacao()
 
-    for k in keys:
-        d = _store.mget([k])[0]
+    if hasattr(_store, "chaves_da_pagina"):
+        keys = _store.chaves_da_pagina(page)
+    else:
+        keys = list(_store.yield_keys())
+
+    for k, d in zip(keys, _store.mget(keys)):
         if not d:
             continue
 
         meta = d.metadata or {}
         doc_file = meta.get("nome_arquivo", "")
         if doc_file in ocultos:
+            continue
+        if perfil is not None and not documento_permitido(meta, perfil):
             continue
         if norm_filter_file and norm_filter_file not in _normalize_str(doc_file):
             continue
@@ -495,6 +783,9 @@ class Recuperacao:
     # Diferencial #2: normas em vigor trazidas ao contexto no lugar da revogada
     # (`vigencia_acervo.aplicar_versao_vigente`). Vazio na maioria das consultas.
     versoes: List[dict] = field(default_factory=list)
+    # GOV-4 (RBAC): perfil imposto na consulta e documentos barrados por nível de acesso.
+    perfil_acesso: Optional[str] = None
+    bloqueados_rbac: List[str] = field(default_factory=list)
 
     @property
     def abstencao(self) -> bool:
@@ -507,7 +798,7 @@ class Recuperacao:
         return resumo
 
     def _resumo_da_busca(self) -> dict:
-        return {
+        resumo = {
             "limiares": {
                 "relevancia_min": settings.RELEVANCE_MIN_SCORE,
                 "peso_lexico": settings.RELEVANCE_LEXICAL_WEIGHT,
@@ -520,6 +811,11 @@ class Recuperacao:
             "candidatos": [c.resumo() for c in self.candidatos],
             "degradacoes": list(self.degradacoes),
         }
+        if self.perfil_acesso is not None:
+            resumo["perfil_acesso"] = self.perfil_acesso
+        if self.bloqueados_rbac:
+            resumo["bloqueados_rbac"] = list(self.bloqueados_rbac)
+        return resumo
 
 
 def _termos_da_pergunta(query: str) -> List[str]:
@@ -532,7 +828,12 @@ def _termos_da_pergunta(query: str) -> List[str]:
     return termos
 
 
-def _busca_densa(query: str, ocultos: set, escopo: Optional[set] = None):
+def _busca_densa(
+    query: str,
+    ocultos: set,
+    escopo: Optional[set] = None,
+    perfil_acesso: Optional[str] = None,
+):
     """
     `({id do pai: (melhor cosseno entre os filhos, Document do pai)}, sim_do_pai)`.
 
@@ -540,15 +841,15 @@ def _busca_densa(query: str, ocultos: set, escopo: Optional[set] = None):
     mais próximos (achado só pela BM25), com o mesmo vetor da pergunta: todo
     candidato precisa das duas medidas para a relevância combinada.
 
-    Com `escopo` (REC-9) o filtro vai na própria busca do Chroma, e não depois
-    dela: os `RELEVANCE_CHILD_POOL` filhos mais próximos são todos da auditoria.
-    Filtrar depois deixaria a vaga para documentos de fora — o `documento.pdf`
-    (42 pais) e o `Brain-Docs - Artefatos.pdf` (20) ocupam a maior parte do índice.
+    Com `escopo` (REC-9) e/ou `perfil_acesso` (GOV-4 RBAC), o filtro vai
+    diretamente na consulta ao ChromaDB (Metadata Filtering nativo).
     """
     vs = get_vector_store()
     vetor = vs.embeddings.embed_query(query)
-    filtro = {"nome_arquivo": {"$in": sorted(escopo)}} if escopo is not None else None
-    filhos = vs.similarity_search_by_vector_with_relevance_scores(vetor, k=settings.RELEVANCE_CHILD_POOL, filter=filtro)
+    filtro = filtro_chroma(escopo, perfil_acesso)
+    filhos = vs.similarity_search_by_vector_with_relevance_scores(
+        vetor, k=settings.RELEVANCE_CHILD_POOL, filter=filtro
+    )
     melhor: dict = {}
     for filho, distancia in filhos:
         pid = (filho.metadata or {}).get("doc_id")
@@ -568,7 +869,12 @@ def _busca_densa(query: str, ocultos: set, escopo: Optional[set] = None):
     pais = _store.mget(list(melhor))
     saida = {}
     for pid, pai in zip(melhor, pais):
-        if pai is None or not _visivel((pai.metadata or {}).get("nome_arquivo"), ocultos, escopo):
+        if pai is None:
+            continue
+        meta = pai.metadata or {}
+        if not _visivel(meta.get("nome_arquivo"), ocultos, escopo):
+            continue
+        if perfil_acesso is not None and not documento_permitido(meta, perfil_acesso):
             continue
         pai.id = pid
         saida[pid] = (melhor[pid], pai)
@@ -580,12 +886,19 @@ def _visivel(nome: Optional[str], ocultos: set, escopo: Optional[set]) -> bool:
     return nome not in ocultos and (escopo is None or nome in escopo)
 
 
-def _busca_lexica(query: str, k: int, ocultos: set, escopo: Optional[set] = None) -> dict:
+def _busca_lexica(
+    query: str,
+    k: int,
+    ocultos: set,
+    escopo: Optional[set] = None,
+    perfil_acesso: Optional[str] = None,
+) -> dict:
     """
     {id do pai: (bm25, cobertura léxica, Document)} para todo pai com pontuação > 0.
 
-    Com `escopo` (REC-9) só entram pais da auditoria, mas o IDF continua o do
-    índice inteiro: é com ele que o limiar de relevância foi calibrado (10/11).
+    Com `escopo` (REC-9) só entram pais da auditoria, e com `perfil_acesso` (GOV-4)
+    só entram pais autorizados ao perfil. O IDF continua o do índice inteiro: é
+    com ele que o limiar de relevância foi calibrado (10/11).
     """
     bm25 = get_bm25_retriever(k=k)
     if bm25 is None:
@@ -603,7 +916,10 @@ def _busca_lexica(query: str, k: int, ocultos: set, escopo: Optional[set] = None
 
     saida = {}
     for i, doc in enumerate(bm25.docs):
-        if escores[i] <= 0 or not _visivel((doc.metadata or {}).get("nome_arquivo"), ocultos, escopo):
+        meta = doc.metadata or {}
+        if escores[i] <= 0 or not _visivel(meta.get("nome_arquivo"), ocultos, escopo):
+            continue
+        if perfil_acesso is not None and not documento_permitido(meta, perfil_acesso):
             continue
         freqs = vec.doc_freqs[i]
         cobertura = sum(max(p, 0.0) for t, p in pesos.items() if t in freqs) / total
@@ -611,86 +927,89 @@ def _busca_lexica(query: str, k: int, ocultos: set, escopo: Optional[set] = None
     return saida
 
 
+def _arquivos_bloqueados_rbac(escopo: Optional[set], ocultos: set, perfil: Optional[str]) -> List[str]:
+    """Arquivos indexados no recorte que o perfil RBAC não pode ler."""
+    if perfil is None:
+        return []
+    disponiveis = (_store.arquivos() if hasattr(_store, "arquivos") else set()) - ocultos
+    alvos = (disponiveis & escopo) if escopo is not None else disponiveis
+    return sorted(n for n in alvos if not _arquivo_autorizado(n, perfil))
+
+
 def recuperar_documentos(
     query: str,
     k: int = 10,
     filter_query: Optional[str] = None,
     escopo: Optional[Collection[str]] = None,
+    perfil_acesso: Optional[str] = None,
 ) -> Recuperacao:
     """
-    Busca híbrida (densa + BM25) com relevância MEDIDA por documento (REC-2).
-
-    A versão anterior (EnsembleRetriever) devolvia sempre os k primeiros por
-    posição, sem pontuação absoluta: uma pergunta sobre algo que o acervo não
-    tem recebia 10 trechos do mesmo jeito, e abster-se dependia de o modelo
-    perceber sozinho que nada servia. Aqui cada pai recebe uma relevância
-
-        relevancia = sim_densa + RELEVANCE_LEXICAL_WEIGHT * cobertura_lexica
-
-    - `sim_densa`: cosseno do filho mais próximo da pergunta;
-    - `cobertura_lexica`: fração do peso (IDF) das palavras de conteúdo da
-      pergunta presente no pai — o que pega número de norma, sigla e código,
-      que a busca densa enxerga mal;
-
-    e só entra no contexto com relevancia >= RELEVANCE_MIN_SCORE. Combinar é
-    medido, não gosto: sozinho, o cosseno do nomic não separa (pergunta sobre a
-    capital da Austrália chegou a 0,753 contra o acervo; pai com o fato
-    perguntado, a 0,713), e as duas medidas juntas separam com folga — ver
-    `tools/calibrar_relevancia.py` e PROJECT_CONTEXT §3 (Etapa 3).
-
-    A página pedida explicitamente na pergunta (filtro determinístico) entra
-    sempre. A ordem é a fusão por posição das duas buscas (RRF, como fazia o
-    EnsembleRetriever, pesos iguais). Falha de uma das buscas não é engolida em
-    silêncio (a lição do `rank_bm25` ausente, §6 de 11/09): vira `degradacoes`,
-    que vai para o dossiê.
-
-    `query` alimenta a busca; `filter_query` (a pergunta ORIGINAL do usuário,
-    BUG-COND-1) alimenta os filtros determinísticos de página e arquivo.
-
-    `escopo` (REC-9): os arquivos da auditoria. Só eles entram — na busca densa,
-    na BM25, no filtro de página e na menção a arquivo. None = o índice inteiro
-    (consultas anteriores ao REC-9 e ferramentas de medição). Antes, toda
-    auditoria consultava o índice de TODAS: o `Brain-Docs - Artefatos.pdf`,
-    importado por uma auditoria que nem existe mais, entrava no contexto de
-    perguntas de outra que listava só o contrato, o edital e a resolução.
+    Busca híbrida (densa + BM25) com relevância MEDIDA por documento (REC-2),
+    recorte por auditoria (REC-9), índice em memória (REC-5), filtragem de
+    órfãos no BM25 (REC-7) e RBAC por metadado (GOV-4).
     """
+    perfil = validar_perfil(perfil_acesso)
     filter_ref = filter_query if filter_query is not None else query
     escopo_set = None if escopo is None else set(escopo)
-    page_num = detect_page_number(filter_ref)
-    filename = detect_filename_mention(filter_ref, escopo_set)
-    # A pergunta pode citar pelo nome um arquivo indexado que não é da auditoria.
-    # Aí a página pedida é DELE: tomar a página N dos documentos da auditoria
-    # responderia sobre outro arquivo como se fosse o pedido.
-    fora_do_escopo = None
-    if escopo_set is not None and filename is None:
-        citado = detect_filename_mention(filter_ref)
-        fora_do_escopo = citado if citado and citado not in escopo_set else None
     ocultos = nomes_em_indexacao()
+    bloqueados = _arquivos_bloqueados_rbac(escopo_set, ocultos, perfil)
+
+    page_num = detect_page_number(filter_ref)
+    filename = detect_filename_mention(filter_ref, escopo_set, perfil)
+    # A pergunta pode citar pelo nome um arquivo indexado que NÃO é da auditoria
+    # (ou que foi bloqueado pelo RBAC).
+    fora_do_escopo = None
+    if filename is None and (escopo_set is not None or perfil is not None):
+        citado = detect_filename_mention(filter_ref)
+        if citado and (
+            (escopo_set is not None and citado not in escopo_set)
+            or citado in bloqueados
+        ):
+            fora_do_escopo = citado
+
     degradacoes: List[str] = []
 
     if escopo_set is not None and not (escopo_set - ocultos):
         # Auditoria sem documento disponível: nada a consultar.
-        return Recuperacao(docs=[], escopo=sorted(escopo_set), pagina_pedida=page_num,
-                           arquivo_fora_do_escopo=fora_do_escopo)
+        return Recuperacao(
+            docs=[], escopo=sorted(escopo_set), pagina_pedida=page_num,
+            arquivo_fora_do_escopo=fora_do_escopo,
+            perfil_acesso=perfil, bloqueados_rbac=bloqueados,
+        )
+
+    # Se havia documentos indexados no recorte e TODOS foram barrados pelo RBAC,
+    # não chama embeddings nem BM25.
+    if perfil is not None and bloqueados:
+        disponiveis = (_store.arquivos() if hasattr(_store, "arquivos") else set()) - ocultos
+        alvos_indexados = (disponiveis & escopo_set) if escopo_set is not None else disponiveis
+        if alvos_indexados and len(bloqueados) == len(alvos_indexados):
+            return Recuperacao(
+                docs=[], escopo=None if escopo_set is None else sorted(escopo_set),
+                pagina_pedida=page_num, arquivo_pedido=filename,
+                arquivo_fora_do_escopo=fora_do_escopo,
+                perfil_acesso=perfil, bloqueados_rbac=bloqueados,
+            )
 
     page_docs: List[Document] = []
     if page_num is not None and not fora_do_escopo:
         print(f"[vector_ops] Página identificada na consulta: {page_num} (Filtro de arquivo: {filename or 'Todos'})")
-        page_docs = [d for d in get_documents_by_page(page_num, filename)
-                     if _visivel((d.metadata or {}).get("nome_arquivo"), ocultos, escopo_set)]
+        page_docs = [
+            d for d in get_documents_by_page(page_num, filename, perfil)
+            if _visivel((d.metadata or {}).get("nome_arquivo"), ocultos, escopo_set)
+        ]
         print(f"[vector_ops] Documentos determinísticos encontrados para a página {page_num}: {len(page_docs)}")
     elif fora_do_escopo:
-        print(f"[vector_ops] A pergunta cita '{fora_do_escopo}', que não é desta auditoria; filtro de página ignorado.")
+        print(f"[vector_ops] A pergunta cita '{fora_do_escopo}', indisponível neste recorte/perfil; filtro de página ignorado.")
 
     densos: dict = {}
     sim_do_pai = None
     try:
-        densos, sim_do_pai = _busca_densa(query, ocultos, escopo_set)
+        densos, sim_do_pai = _busca_densa(query, ocultos, escopo_set, perfil)
     except Exception as e:
         degradacoes.append(f"busca densa indisponível ({type(e).__name__}: {e})")
     lexicos: dict = {}
     try:
-        lexicos = _busca_lexica(query, k, ocultos, escopo_set)
+        lexicos = _busca_lexica(query, k, ocultos, escopo_set, perfil)
     except Exception as e:
         degradacoes.append(f"busca lexical (BM25) indisponível ({type(e).__name__}: {e})")
 
@@ -746,11 +1065,19 @@ def recuperar_documentos(
         arquivo_pedido=filename,
         escopo=None if escopo_set is None else sorted(escopo_set),
         arquivo_fora_do_escopo=fora_do_escopo,
+        perfil_acesso=perfil,
+        bloqueados_rbac=bloqueados,
     )
 
 
 def retrieve_relevant_documents(
-    query: str, k: int = 10, filter_query: Optional[str] = None, escopo: Optional[Collection[str]] = None,
+    query: str,
+    k: int = 10,
+    filter_query: Optional[str] = None,
+    escopo: Optional[Collection[str]] = None,
+    perfil_acesso: Optional[str] = None,
 ) -> List[Document]:
     """Só os documentos pertinentes de `recuperar_documentos` (mantido para quem precisa só da lista)."""
-    return recuperar_documentos(query, k=k, filter_query=filter_query, escopo=escopo).docs
+    return recuperar_documentos(
+        query, k=k, filter_query=filter_query, escopo=escopo, perfil_acesso=perfil_acesso
+    ).docs

@@ -77,8 +77,10 @@ def _carimbo(pasta: str) -> Tuple[int, int]:
 
 def _montar_registro(docstore) -> Dict[str, ArquivoDoAcervo]:
     primeiros: Dict[str, Any] = {}
-    for chave in list(docstore.yield_keys()):
-        doc = docstore.mget([chave])[0]
+    itens = docstore.todos_itens() if hasattr(docstore, "todos_itens") else [
+        (chave, docstore.mget([chave])[0]) for chave in list(docstore.yield_keys())
+    ]
+    for _, doc in itens:
         meta = (doc.metadata if doc else None) or {}
         nome = meta.get("nome_arquivo")
         if not nome:
@@ -105,9 +107,16 @@ def _montar_registro(docstore) -> Dict[str, ArquivoDoAcervo]:
     return registro
 
 
+def _carimbo_docstore(docstore):
+    """REC-5: usa `docstore.versao` em O(1) em vez de `os.scandir` O(n) a cada consulta."""
+    if hasattr(docstore, "versao"):
+        return ("v", id(docstore), docstore.versao)
+    return _carimbo(docstore.path)
+
+
 def _registro() -> Dict[str, ArquivoDoAcervo]:
     docstore = _docstore()
-    carimbo = _carimbo(docstore.path)
+    carimbo = _carimbo_docstore(docstore)
     if _cache["carimbo"] != carimbo:
         _cache["registro"] = _montar_registro(docstore)
         _cache["carimbo"] = carimbo

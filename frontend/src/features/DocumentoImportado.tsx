@@ -3,7 +3,7 @@ import { Trash2 } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import type { AuditDoc } from "@/types/audit";
-import type { PapelDoDocumento } from "@/services/apiService";
+import type { NivelAcesso, PapelDoDocumento } from "@/services/apiService";
 
 /** O papel do documento nas análises (diferenciais #4 e #5), como a lista o mostra. */
 export interface PapelDoItem {
@@ -15,6 +15,20 @@ export interface PapelDoItem {
 }
 
 const NOME_PAPEL: Record<PapelDoDocumento, string> = { referencia: "referência", examinado: "examinado" };
+
+const NOME_NIVEL: Record<NivelAcesso, string> = {
+  publico: "público",
+  interno: "interno",
+  confidencial: "confidencial",
+  restrito: "restrito",
+};
+
+const COR_NIVEL: Record<NivelAcesso, string> = {
+  publico: "text-primary",
+  interno: "text-muted-foreground",
+  confidencial: "text-achado",
+  restrito: "text-destructive",
+};
 
 /**
  * Item do "Acervo da auditoria". O clique no corpo abre o documento no leitor
@@ -36,6 +50,8 @@ export const DocumentoImportado = ({
   onRemover,
   papel,
   onTrocarPapel,
+  nivelAcesso,
+  onTrocarNivelAcesso,
 }: {
   doc: AuditDoc;
   icone: ReactNode;
@@ -50,6 +66,9 @@ export const DocumentoImportado = ({
   /** Ausente enquanto o backend não informou o papel padrão. */
   papel?: PapelDoItem;
   onTrocarPapel?: () => void;
+  /** GOV-4 (Etapa 7): classificação RBAC atual do documento. */
+  nivelAcesso?: NivelAcesso;
+  onTrocarNivelAcesso?: () => void;
 }) => {
   const [confirmando, setConfirmando] = useState(false);
 
@@ -105,10 +124,12 @@ export const DocumentoImportado = ({
     );
   }
 
+  const temSublinha = Boolean(papel || nivelAcesso);
+
   const conteudo = (
     <>
       {icone}
-      <span className={cn("min-w-0 flex-1 truncate text-[13.1px]", papel && "-translate-y-[7px]")}>{doc.name}</span>
+      <span className={cn("min-w-0 flex-1 truncate text-[13.1px]", temSublinha && "-translate-y-[7px]")}>{doc.name}</span>
       <span
         className={cn(
           "rotulo shrink-0 tracking-[0.06em] text-muted-foreground transition-opacity duration-150",
@@ -122,7 +143,7 @@ export const DocumentoImportado = ({
   );
   const forma = cn(
     "flex w-full items-center gap-2.5 rounded-sm border bg-background px-3 text-left",
-    papel ? "h-[46px]" : "h-[38px]",
+    temSublinha ? "h-[46px]" : "h-[38px]",
   );
 
   return (
@@ -147,26 +168,47 @@ export const DocumentoImportado = ({
           {conteudo}
         </div>
       )}
-      {papel && (
-        <Button
-          variant="ghost"
-          size="xs"
-          onClick={onTrocarPapel}
-          title={
-            `Papel nas análises: ${NOME_PAPEL[papel.papel]} — ` +
-            (papel.escolhido ? "escolhido nesta auditoria" : papel.motivo) +
-            `. Clique para tornar ${papel.papel === "referencia" ? "examinado" : "referência"}.`
-          }
-          aria-label={`Papel de ${doc.name}: ${NOME_PAPEL[papel.papel]}. Trocar`}
-          className={cn(
-            "rotulo absolute bottom-[5px] left-[34px] h-4 rounded-sm px-1 text-[9.5px] tracking-[0.14em]",
-            papel.papel === "referencia" ? "text-primary" : "text-muted-foreground",
-            "hover:bg-primary/[0.07] hover:text-primary",
+      {temSublinha && (
+        <div className="absolute bottom-[5px] left-[34px] flex items-center gap-0.5">
+          {papel && (
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={onTrocarPapel}
+              title={
+                `Papel nas análises: ${NOME_PAPEL[papel.papel]} — ` +
+                (papel.escolhido ? "escolhido nesta auditoria" : papel.motivo) +
+                `. Clique para tornar ${papel.papel === "referencia" ? "examinado" : "referência"}.`
+              }
+              aria-label={`Papel de ${doc.name}: ${NOME_PAPEL[papel.papel]}. Trocar`}
+              className={cn(
+                "rotulo h-4 rounded-sm px-1 text-[9.5px] tracking-[0.14em]",
+                papel.papel === "referencia" ? "text-primary" : "text-muted-foreground",
+                "hover:bg-primary/[0.07] hover:text-primary",
+              )}
+            >
+              {NOME_PAPEL[papel.papel]}
+              {papel.escolhido && <span aria-hidden> ·</span>}
+            </Button>
           )}
-        >
-          {NOME_PAPEL[papel.papel]}
-          {papel.escolhido && <span aria-hidden> ·</span>}
-        </Button>
+          {nivelAcesso && (
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={onTrocarNivelAcesso}
+              title={`Classificação RBAC: ${NOME_NIVEL[nivelAcesso]}. Clique para alternar o nível de acesso.`}
+              aria-label={`Classificação de ${doc.name}: ${NOME_NIVEL[nivelAcesso]}. Trocar`}
+              className={cn(
+                "rotulo h-4 rounded-sm px-1 text-[9.5px] tracking-[0.12em]",
+                COR_NIVEL[nivelAcesso],
+                "hover:bg-primary/[0.07]",
+              )}
+            >
+              {papel && <span aria-hidden className="mr-0.5 text-muted-foreground/60">·</span>}
+              {NOME_NIVEL[nivelAcesso]}
+            </Button>
+          )}
+        </div>
       )}
       <Button
         variant="ghost"

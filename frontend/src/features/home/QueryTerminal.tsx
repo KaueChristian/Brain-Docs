@@ -10,6 +10,8 @@ import { useCurrentAudit } from "@/context/CurrentAuditContext";
 import { useAuditsResumed } from "@/context/AuditsResumedContext";
 import { useSidebar } from "@/context/SidebarContext";
 import { useVisualizador } from "@/context/visualizadorContext";
+import { ROTULO_PERFIL, usePerfilAcesso } from "@/context/perfilAcessoContext";
+import { usePreferencias } from "@/context/preferenciasContext";
 import { chaveDoParecer, marcacoesDoParecer, primeiraComDestaque } from "@/features/visualizador/marcacoes";
 import { API_BASE_URL, apiService, type ParecerEstruturado } from "@/services/apiService";
 import { useStatusBackend, type StatusBackend } from "@/hooks/useStatusBackend";
@@ -39,6 +41,8 @@ export const QueryTerminal = () => {
   const { status, info, detalhe } = useStatusBackend();
   const usuario = useUsuario();
   const { abrirMarcacao } = useVisualizador();
+  const { perfil } = usePerfilAcesso();
+  const { preferencias } = usePreferencias();
 
   const [inputMessage, setInputMessage] = useState("");
   // Conversa que está esperando um parecer (`chaveDaConversa`). Guardar qual
@@ -179,22 +183,30 @@ export const QueryTerminal = () => {
       const documentos = audit.docs.map((d) => d.name);
       // Diferenciais #4 e #5: só o papel que o auditor escolheu; o resto é o padrão do backend.
       const papeis = Object.fromEntries(audit.docs.filter((d) => d.papel).map((d) => [d.name, d.papel!]));
-      const answer = await apiService.chatStream(trimmedMessage, historyPayload, {
-        signal: controle.signal,
-        onStage: (stage, info) => {
-          trilhaAtual = avancarTrilha(trilhaAtual, stage, info, performance.now());
-          setTrilha(trilhaAtual);
+      const answer = await apiService.chatStream(
+        trimmedMessage,
+        historyPayload,
+        {
+          signal: controle.signal,
+          onStage: (stage, info) => {
+            trilhaAtual = avancarTrilha(trilhaAtual, stage, info, performance.now());
+            setTrilha(trilhaAtual);
+          },
+          onToken: (t) => setStreamText((atual) => atual + t),
+          onDone: (sources, queryId, final) => {
+            fontes = sources.map((s) => ({ arquivo: s.filename, pagina: s.page ?? null }));
+            // `done` sem `query_id`: o parecer saiu, mas o backend não gravou o
+            // dossiê (ver `_registrar_dossie`). A tela precisa lembrar disso.
+            if (queryId) ultimoQueryId = queryId;
+            else registroFalhou = true;
+            if (final?.parecer) parecer = final.parecer;
+          },
         },
-        onToken: (t) => setStreamText((atual) => atual + t),
-        onDone: (sources, queryId, final) => {
-          fontes = sources.map((s) => ({ arquivo: s.filename, pagina: s.page ?? null }));
-          // `done` sem `query_id`: o parecer saiu, mas o backend não gravou o
-          // dossiê (ver `_registrar_dossie`). A tela precisa lembrar disso.
-          if (queryId) ultimoQueryId = queryId;
-          else registroFalhou = true;
-          if (final?.parecer) parecer = final.parecer;
-        },
-      }, documentos, papeis);
+        documentos,
+        papeis,
+        perfil,
+        preferencias.dataReferenciaPadrao || undefined,
+      );
 
       const aiResponse: AuditMessage = {
         role: "ai",
@@ -212,10 +224,9 @@ export const QueryTerminal = () => {
       anexar(id, conv, aiResponse);
 
       // Etapa 4 (rastreabilidade visual): o parecer chega e o leitor abre sozinho
-      // no primeiro trecho conferido, na página certa e com o destaque. Só o
-      // parecer FINAL faz isso — o rascunho do streaming ainda não foi conferido,
-      // e a página que o modelo declara lá pode mudar na conferência.
-      if (parecer && chaveNaTelaRef.current === chave) {
+      // no primeiro trecho conferido, na página certa e com o destaque — se a
+      // preferência de abertura automática estiver ativa nas Configurações.
+      if (preferencias.abrirLeitorAutomatico && parecer && chaveNaTelaRef.current === chave) {
         const marcacoes = marcacoesDoParecer(parecer, chaveDoParecer(chave, idx));
         const primeira = primeiraComDestaque(marcacoes);
         if (primeira) abrirMarcacao(marcacoes, primeira.id);
@@ -306,6 +317,24 @@ export const QueryTerminal = () => {
               <p className="rotulo hidden max-w-[150px] shrink-0 text-left leading-[1.45] tracking-[0.1em] text-muted-foreground @min-[580px]/terminal:block">
                 {info.llm} · {info.embeddings}
               </p>
+            )}
+            {preferencias.dataReferenciaPadrao && (
+              <Badge
+                variant="outline"
+                title={`Data de referência fixa das consultas (Diferencial #2): ${preferencias.dataReferenciaPadrao}. Altere em Configurações → Interface & Fluxo.`}
+                className="rotulo h-[26px] shrink-0 rounded-md border-primary/40 bg-[color-mix(in_oklab,var(--primary)_7%,var(--card))] px-2.5 text-[10px] font-medium tracking-[0.1em] text-primary"
+              >
+                Ref · {preferencias.dataReferenciaPadrao.split("-").reverse().join("/")}
+              </Badge>
+            )}
+            {perfil !== "administrador" && (
+              <Badge
+                variant="outline"
+                title={`Perfil RBAC ativo: ${ROTULO_PERFIL[perfil]}. Altere no painel de governança (escudo na barra lateral).`}
+                className="rotulo h-[26px] shrink-0 rounded-md border-achado/40 bg-achado/10 px-2.5 text-[10px] font-medium tracking-[0.1em] text-achado"
+              >
+                RBAC · {ROTULO_PERFIL[perfil]}
+              </Badge>
             )}
             <StatusMotor status={status} modelo={info?.llm} detalhe={detalhe} />
           </div>
