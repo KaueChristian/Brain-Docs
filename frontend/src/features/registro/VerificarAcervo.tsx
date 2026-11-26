@@ -6,7 +6,6 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } fr
 import { Pontos, Tickmark } from "@/features/home/TrilhaAuditoria";
 import { formatarTempo } from "@/features/home/trilha";
 import {
-  API_BASE_URL,
   apiService,
   DossieAdulteradoError,
   type Dossie,
@@ -68,7 +67,7 @@ const ConteudoVerificacao = ({ dossie }: { dossie: Dossie }) => {
           tipo: "erro",
           mensagem:
             erro instanceof TypeError
-              ? `O backend não respondeu em ${API_BASE_URL}. Confira se o servidor está rodando e tente de novo.`
+              ? "O sistema ainda está inicializando ou temporariamente indisponível. Aguarde alguns instantes e tente novamente."
               : (erro as Error).message,
         });
     }

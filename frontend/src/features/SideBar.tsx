@@ -345,8 +345,8 @@ export const SideBar = () => {
 
             <p className="mt-2.5 shrink-0 font-mono text-[10px] leading-[1.45] text-muted-foreground">
               {currentAudit.docs.length === 0 && filaAqui.length === 0
-                ? "As perguntas desta auditoria consultam só os documentos importados aqui. PDF e TXT entram na busca documental; CSV e JSON, no cálculo sobre dados. Dá para escolher vários arquivos de uma vez."
-                : "As perguntas desta auditoria consultam só estes documentos. Os arquivos são indexados um por vez, e a ingestão pode levar de segundos a minutos conforme o tamanho e o tipo."}
+                ? "As perguntas desta auditoria consultam só os documentos importados aqui. PDF e TXT entram na leitura documental; CSV e JSON, nas análises de planilhas. Você pode importar vários arquivos de uma vez."
+                : "As perguntas desta auditoria consultam só estes documentos. Os arquivos são processados um por vez, podendo levar de segundos a minutos conforme o tamanho."}
             </p>
           </section>
         )}

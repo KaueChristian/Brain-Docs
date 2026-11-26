@@ -196,7 +196,7 @@ export const DocumentoImportado = ({
               variant="ghost"
               size="xs"
               onClick={onTrocarNivelAcesso}
-              title={`Classificação RBAC: ${NOME_NIVEL[nivelAcesso]}. Clique para alternar o nível de acesso.`}
+              title={`Nível de sigilo: ${NOME_NIVEL[nivelAcesso]}. Clique para alterar.`}
               aria-label={`Classificação de ${doc.name}: ${NOME_NIVEL[nivelAcesso]}. Trocar`}
               className={cn(
                 "rotulo h-4 rounded-sm px-1 text-[9.5px] tracking-[0.12em]",

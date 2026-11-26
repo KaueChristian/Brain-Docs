@@ -94,12 +94,14 @@ const ConteudoPerfil = () => {
       if (res.backendSincronizado) {
         setFeedback({
           tipo: "ok",
-          texto: "Perfil salvo. Identificação, sugestões de partida e especialização do motor atualizadas.",
+          texto: "Perfil salvo. Identificação, sugestões de partida e especialização atualizadas.",
         });
       } else {
         setFeedback({
           tipo: "aviso",
-          texto: res.aviso ?? "Perfil salvo localmente; sincronize novamente quando o backend estiver online.",
+          texto:
+            res.aviso ??
+            "Perfil salvo neste computador. A área de atuação será aplicada assim que o sistema estiver pronto.",
         });
       }
     } finally {
@@ -221,7 +223,7 @@ const ConteudoPerfil = () => {
             <div className="flex items-baseline justify-between gap-2">
               <h3 className="rotulo tracking-[0.14em] text-muted-foreground">Área de atuação</h3>
               <span className="font-mono text-[10.5px] text-muted-foreground">
-                afeta o prompt, as sugestões e o laudo
+                adapta os pareceres, as sugestões e o laudo
               </span>
             </div>
 
@@ -290,7 +292,7 @@ const ConteudoPerfil = () => {
             <div className="flex items-center gap-2">
               <Shield className="size-3.5 text-primary" />
               <h3 className="rotulo tracking-[0.14em] text-muted-foreground">
-                Perfil de acesso RBAC ativo nesta estação
+                Nível de permissão ativo
               </h3>
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -323,7 +325,7 @@ const ConteudoPerfil = () => {
 
       <footer className="flex items-center justify-between gap-4 border-t px-[30px] py-4">
         <p className="text-[12px] text-muted-foreground">
-          Salvo localmente em <span className="font-mono">general.json</span> e sincronizado com o motor local.
+          Suas informações ficam salvas apenas neste computador.
         </p>
         <div className="flex items-center gap-2">
           <DialogClose render={<Button type="button" variant="outline" className="h-[34px] px-4 text-[14px] font-normal" />}>

@@ -8,7 +8,7 @@ import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { usePerfilAcesso } from "@/context/perfilAcessoContext";
 import { Pontos } from "@/features/home/TrilhaAuditoria";
-import { API_BASE_URL, apiService } from "@/services/apiService";
+import { apiService } from "@/services/apiService";
 import { MarcasDaPagina, type FaixasDaPagina } from "./MarcasPagina";
 import { faixasPorPagina, inicioDaMarcacao, type Marcacao } from "./marcacoes";
 
@@ -474,11 +474,11 @@ const TEXTO_DA_FALHA: Record<Falha["tipo"], { titulo: string; explicacao: string
   acesso_negado: {
     titulo: "Acesso restrito pelo perfil atual",
     explicacao:
-      "A classificação RBAC deste documento está acima do perfil de acesso ativo. Altere o perfil no painel de governança para visualizá-lo.",
+      "O nível de sigilo deste documento está acima do seu perfil de acesso atual. Altere o perfil em Privacidade e acesso para visualizá-lo.",
   },
   erro: {
     titulo: "Não foi possível abrir o documento",
-    explicacao: `Confira se o backend está no ar em ${API_BASE_URL} e tente de novo.`,
+    explicacao: "O sistema ainda pode estar inicializando ou temporariamente indisponível. Aguarde alguns instantes e tente novamente.",
   },
 };
 
@@ -515,12 +515,9 @@ const LeitorIndisponivel = ({
         {arquivo}
       </p>
       {falha.tipo === "erro" && (
-        <>
-          <p className="max-w-[60ch] font-mono text-[11px] leading-snug break-words text-muted-foreground/80">{falha.detalhe}</p>
-          <Button variant="outline" size="sm" onClick={onTentarDeNovo} className="mt-1">
-            Tentar de novo
-          </Button>
-        </>
+        <Button variant="outline" size="sm" onClick={onTentarDeNovo} className="mt-1">
+          Tentar novamente
+        </Button>
       )}
     </div>
   );

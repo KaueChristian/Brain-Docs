@@ -121,7 +121,7 @@ MODOS_RIGOR: Dict[str, Dict[str, Any]] = {
     "padrao": {
         "rotulo": "Calibrado (padrão)",
         "limiar": 0.87,
-        "resumo": "Limiar calibrado no acervo do Brain-Docs (faixa vazia entre 0,848 e 0,897).",
+        "resumo": "Equilíbrio recomendado entre precisão nas respostas e abstenção segura.",
     },
     "abrangente": {
         "rotulo": "Abrangente",

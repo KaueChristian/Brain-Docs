@@ -109,10 +109,10 @@ export function PreferenciasProvider({ children }: { children: ReactNode }) {
         foco_profissional: normalizado.focoProfissional,
       });
       return { backendSincronizado: true };
-    } catch (e) {
+    } catch {
       return {
         backendSincronizado: false,
-        aviso: `Perfil salvo localmente, mas o backend não respondeu para sincronizar a área de atuação (${(e as Error).message}).`,
+        aviso: "Perfil salvo neste computador. A área de atuação será aplicada assim que o sistema estiver pronto.",
       };
     }
   }, []);

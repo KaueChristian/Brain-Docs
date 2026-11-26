@@ -26,7 +26,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  API_BASE_URL,
   apiService,
   type ConfiguracoesSistema,
   type ConfiguracoesSnapshot,
@@ -169,8 +168,8 @@ const ConteudoConfiguracoes = () => {
       const dados = await apiService.obterConfiguracoes();
       setSnapshot(dados);
       setForm(dados.configuracoes);
-    } catch (e) {
-      setErro(`Não foi possível carregar as configurações do backend (${(e as Error).message}).`);
+    } catch {
+      setErro("Não foi possível carregar as configurações. Aguarde o sistema iniciar completamente e tente novamente.");
     } finally {
       setCarregando(false);
     }
@@ -217,9 +216,13 @@ const ConteudoConfiguracoes = () => {
       });
       setSnapshot(atualizado);
       setForm(atualizado.configuracoes);
-      setSucesso("Configurações aplicadas em tempo real e persistidas localmente.");
+      setSucesso("Configurações salvas e aplicadas.");
     } catch (e) {
-      setErro((e as Error).message);
+      setErro(
+        e instanceof TypeError
+          ? "Não foi possível salvar agora. Aguarde o sistema terminar de iniciar e tente novamente."
+          : (e as Error).message,
+      );
     } finally {
       setSalvando(false);
     }
@@ -236,9 +239,13 @@ const ConteudoConfiguracoes = () => {
       restaurarPreferenciasLocais();
       definirModoTema("sistema");
       setConfirmandoReset(false);
-      setSucesso("Padrões calibrados do Brain-Docs restaurados.");
+      setSucesso("Configurações padrão do Brain-Docs restauradas.");
     } catch (e) {
-      setErro((e as Error).message);
+      setErro(
+        e instanceof TypeError
+          ? "Não foi possível restaurar agora. Aguarde o sistema terminar de iniciar e tente novamente."
+          : (e as Error).message,
+      );
     } finally {
       setSalvando(false);
     }
@@ -302,7 +309,7 @@ const ConteudoConfiguracoes = () => {
           variant="ghost"
           size="icon-xs"
           onClick={carregar}
-          title="Recarregar do backend"
+          title="Recarregar configurações"
           className="ml-auto"
         >
           <RefreshCw className="size-3.5" />
@@ -333,7 +340,7 @@ const ConteudoConfiguracoes = () => {
         {aba !== "interface" && carregando ? (
           <div className="flex items-center justify-center gap-2 py-12">
             <Pontos />
-            <span className="rotulo text-muted-foreground">Lendo configurações do motor local…</span>
+            <span className="rotulo text-muted-foreground">Carregando configurações…</span>
           </div>
         ) : (
           <>
@@ -343,16 +350,16 @@ const ConteudoConfiguracoes = () => {
                 {/* Modelo LLM */}
                 <section className="flex flex-col gap-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="rotulo tracking-[0.14em] text-muted-foreground">Modelo LLM local (Ollama)</h3>
+                    <h3 className="rotulo tracking-[0.14em] text-muted-foreground">Modelo de inteligência artificial</h3>
                     <span className="font-mono text-[10.5px] text-muted-foreground">
                       {modelosChat.length > 0
-                        ? `${modelosChat.length} modelo(s) de chat instalado(s)`
-                        : "Ollama offline ou sem modelos listados"}
+                        ? `${modelosChat.length} modelo(s) disponível(is)`
+                        : "Nenhum modelo disponível no momento"}
                     </span>
                   </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
                     <select
-                      aria-label="Modelo LLM local"
+                      aria-label="Modelo de inteligência artificial"
                       value={form.llm_model}
                       onChange={(e) => alterarForm({ llm_model: e.target.value })}
                       className="h-9 rounded-md border border-input bg-card px-3 font-mono text-[13px] text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
@@ -365,7 +372,7 @@ const ConteudoConfiguracoes = () => {
                       ))}
                     </select>
                     <div className="flex items-center rounded-md border bg-card/70 px-3 font-mono text-[11.5px] text-muted-foreground">
-                      Embeddings: {form.embedding_model}
+                      Indexação: {form.embedding_model}
                     </div>
                   </div>
                 </section>
@@ -374,7 +381,7 @@ const ConteudoConfiguracoes = () => {
                 <section className="flex flex-col gap-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="rotulo tracking-[0.14em] text-muted-foreground">
-                      Rigor de relevância e abstenção (REC-2)
+                      Rigor de relevância e abstenção
                     </h3>
                     <div className="flex items-center gap-2">
                       <Label htmlFor="cfg-limiar" className="font-mono text-[11px] text-muted-foreground">
@@ -461,7 +468,7 @@ const ConteudoConfiguracoes = () => {
                 <section className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="cfg-num-ctx" className="text-[13px]">
-                      Janela de contexto (`num_ctx`)
+                      Janela de contexto
                     </Label>
                     <select
                       id="cfg-num-ctx"
@@ -476,13 +483,13 @@ const ConteudoConfiguracoes = () => {
                       ))}
                     </select>
                     <p className="text-[11.5px] text-muted-foreground">
-                      Janelas maiores comportam mais trechos, mas elevam o consumo de VRAM.
+                      Janelas maiores permitem analisar mais trechos de uma vez, mas exigem mais memória do computador.
                     </p>
                   </div>
 
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="cfg-num-predict" className="text-[13px]">
-                      Teto de geração (`num_predict`)
+                      Limite de tamanho da resposta
                     </Label>
                     <select
                       id="cfg-num-predict"
@@ -497,7 +504,7 @@ const ConteudoConfiguracoes = () => {
                       ))}
                     </select>
                     <p className="text-[11.5px] text-muted-foreground">
-                      Evita laços de geração sem truncar a conclusão do parecer estruturado.
+                      Define a extensão máxima do parecer sem interromper a conclusão.
                     </p>
                   </div>
                 </section>
@@ -522,8 +529,8 @@ const ConteudoConfiguracoes = () => {
                     className="min-h-[72px] text-[13.5px]"
                   />
                   <p className="text-[11.5px] text-muted-foreground">
-                    Complementa a área de atuação ({areaAtualInfo.rotulo}) sem jamais desativar o ceticismo profissional
-                    nem a verificação determinística das citações.
+                    Complementa a área de atuação ({areaAtualInfo.rotulo}) mantendo sempre a verificação automática das
+                    citações e das evidências.
                   </p>
                 </section>
               </div>
@@ -536,20 +543,19 @@ const ConteudoConfiguracoes = () => {
                   <h3 className="rotulo tracking-[0.14em] text-muted-foreground">Privacidade &amp; LGPD</h3>
                   <SwitchLinha
                     id="cfg-lgpd"
-                    titulo="Pseudo-anonimização LGPD automática na ingestão"
-                    descricao="Mascara CPF, RG, e-mail, telefone e nomes qualificados antes da vetorização e das coordenadas de destaque, mantendo pseudônimos canônicos consistentes entre páginas."
+                    titulo="Proteção automática de dados pessoais (LGPD)"
+                    descricao="Oculta automaticamente CPF, RG, e-mail, telefone e nomes de pessoas físicas ao importar documentos, substituindo cada dado por um identificador consistente em todo o arquivo."
                     ativo={form.lgpd_anonymization_enabled}
-                    badge="GOV-4"
                     onChange={(v) => alterarForm({ lgpd_anonymization_enabled: v })}
                   />
                 </section>
 
                 <section className="flex flex-col gap-2.5">
                   <h3 className="rotulo tracking-[0.14em] text-muted-foreground">
-                    Classificação RBAC padrão para novos documentos
+                    Nível de sigilo padrão para novos documentos
                   </h3>
                   <p className="text-[12.5px] text-muted-foreground">
-                    Aplicada quando o documento não traz marcação explícita de sigilo, não contém dados pessoais LGPD e
+                    Aplicado quando o documento não traz marcação explícita de sigilo, não contém dados pessoais LGPD e
                     não é um ato normativo público.
                   </p>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -586,28 +592,28 @@ const ConteudoConfiguracoes = () => {
 
                 <section className="flex flex-col gap-2.5">
                   <h3 className="rotulo tracking-[0.14em] text-muted-foreground">
-                    Pré-processamento de OCR em páginas escaneadas (OpenCV · ING-2)
+                    Aprimoramento de leitura em documentos escaneados
                   </h3>
                   <div className="flex flex-col gap-2">
                     <SwitchLinha
                       id="cfg-ocr-deskew"
-                      titulo="Correção de inclinação (Deskew)"
-                      descricao="Alinha páginas escaneadas tortas antes do docTR e devolve as caixas à orientação original. Recomendado ligado (ganho medido: 55,8% → 98,2% das palavras)."
+                      titulo="Alinhamento automático de páginas tortas"
+                      descricao="Endireita páginas escaneadas inclinadas antes da leitura, melhorando significativamente o reconhecimento do texto."
                       ativo={form.ocr_deskew}
                       badge="recomendado"
                       onChange={(v) => alterarForm({ ocr_deskew: v })}
                     />
                     <SwitchLinha
                       id="cfg-ocr-denoise"
-                      titulo="Remoção de ruído (Denoise)"
-                      descricao="Aplica suavização de ruído antes do OCR. Útil apenas em digitalizações muito granuladas; acrescenta ~0,25 s por página."
+                      titulo="Limpeza de granulação e manchas"
+                      descricao="Suaviza ruídos visuais em digitalizações de baixa qualidade. Pode deixar a importação um pouco mais lenta."
                       ativo={form.ocr_denoise}
                       onChange={(v) => alterarForm({ ocr_denoise: v })}
                     />
                     <SwitchLinha
                       id="cfg-ocr-binarize"
-                      titulo="Binarização adaptativa (preto e branco)"
-                      descricao="Desligada por padrão: o docTR é treinado em imagem comum de documento e a binarização pode reduzir a taxa de acerto em páginas legíveis."
+                      titulo="Alto contraste (preto e branco)"
+                      descricao="Desligado por padrão: pode ajudar em páginas muito desbotadas, mas tende a reduzir a precisão em documentos já legíveis."
                       ativo={form.ocr_binarize}
                       onChange={(v) => alterarForm({ ocr_binarize: v })}
                     />
@@ -669,7 +675,7 @@ const ConteudoConfiguracoes = () => {
                       <div className="flex items-center gap-2">
                         <Calendar className="size-4 text-primary" />
                         <Label htmlFor="cfg-data-ref" className="text-[14px] font-medium text-foreground">
-                          Data de referência padrão para vigência (Diferencial #2)
+                          Data de referência padrão para vigência de normas
                         </Label>
                       </div>
                       {preferencias.dataReferenciaPadrao && (
@@ -712,16 +718,16 @@ const ConteudoConfiguracoes = () => {
                   </div>
                   <div className="grid grid-cols-1 gap-2 rounded-sm border bg-card/70 px-4 py-3 font-mono text-[11.5px] text-muted-foreground sm:grid-cols-2">
                     <div>
-                      Backend: <span className="text-foreground">{API_BASE_URL}</span>
+                      Processamento: <span className="text-foreground">100% local</span>
                     </div>
                     <div>
                       Área ativa: <span className="text-foreground">{areaAtualInfo.rotulo}</span>
                     </div>
                     <div>
-                      Modelo LLM: <span className="text-foreground">{form?.llm_model ?? "—"}</span>
+                      Modelo de IA: <span className="text-foreground">{form?.llm_model ?? "—"}</span>
                     </div>
                     <div>
-                      Embeddings: <span className="text-foreground">{form?.embedding_model ?? "—"}</span>
+                      Indexação: <span className="text-foreground">{form?.embedding_model ?? "—"}</span>
                     </div>
                   </div>
 
@@ -772,7 +778,7 @@ const ConteudoConfiguracoes = () => {
         <p className="text-[12px] text-muted-foreground">
           {aba === "interface"
             ? "Preferências de interface são aplicadas imediatamente."
-            : "Alterações no motor passam a valer na próxima consulta ou importação."}
+            : "As alterações passam a valer na próxima consulta ou importação."}
         </p>
         <div className="flex items-center gap-2">
           <DialogClose render={<Button type="button" variant="outline" className="h-[34px] px-4 text-[14px] font-normal" />}>

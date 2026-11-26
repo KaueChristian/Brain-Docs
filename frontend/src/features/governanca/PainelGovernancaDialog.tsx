@@ -54,17 +54,57 @@ const ROTULO_NIVEL: Record<NivelAcesso, string> = {
 };
 
 const ROTULO_EVENTO: Record<string, string> = {
-  INGEST_COMPLETED: "Ingestão concluída",
-  INGEST_CANCELLED: "Ingestão cancelada",
-  INGEST_FAILED: "Falha na ingestão",
+  INGEST_COMPLETED: "Documento importado",
+  INGEST_CANCELLED: "Importação cancelada",
+  INGEST_FAILED: "Falha na importação",
   DOCUMENT_DELETED: "Documento removido",
   RIGHT_TO_ERASURE: "Eliminação LGPD",
   RBAC_CLASSIFICATION_CHANGED: "Classificação alterada",
-  RBAC_ACCESS_DENIED: "Acesso negado (RBAC)",
+  RBAC_ACCESS_DENIED: "Acesso bloqueado por permissão",
   QUERY_EXECUTED: "Consulta executada",
-  ORPHANS_RECONCILED: "Órfãos reconciliados",
+  ORPHANS_RECONCILED: "Limpeza de resíduos",
   SETTINGS_UPDATED: "Configurações alteradas",
   SETTINGS_RESET: "Configurações restauradas",
+};
+
+const ROTULO_CAMPO_EVENTO: Record<string, string> = {
+  filename: "Arquivo",
+  filenames: "Arquivos",
+  nivel_acesso: "Nível de sigilo",
+  novo_nivel: "Novo nível",
+  nivel_anterior: "Nível anterior",
+  perfil: "Perfil",
+  perfil_acesso: "Perfil",
+  motivo: "Motivo",
+  query_id: "Consulta",
+  certificado_id: "Certificado",
+  pages_processed: "Páginas",
+  entidades_mascaradas: "Dados ocultados",
+  campos: "Campos alterados",
+  pais_orfaos_removidos: "Registros removidos",
+};
+
+const formatarDetalhesEvento = (payload: Record<string, unknown>): string => {
+  const partes: string[] = [];
+  for (const [chave, valor] of Object.entries(payload)) {
+    if (valor === null || valor === undefined || valor === "") continue;
+    const rotulo = ROTULO_CAMPO_EVENTO[chave] ?? chave.replace(/_/g, " ");
+    if (Array.isArray(valor)) {
+      if (valor.length === 0) continue;
+      partes.push(`${rotulo}: ${valor.join(", ")}`);
+    } else if (typeof valor === "object") {
+      const resumo = Object.entries(valor as Record<string, unknown>)
+        .filter(([, v]) => v !== 0 && v !== false && v !== null && v !== undefined)
+        .map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`)
+        .join(", ");
+      if (resumo) partes.push(`${rotulo}: ${resumo}`);
+    } else if (typeof valor === "boolean") {
+      partes.push(`${rotulo}: ${valor ? "sim" : "não"}`);
+    } else {
+      partes.push(`${rotulo}: ${String(valor)}`);
+    }
+  }
+  return partes.join(" · ");
 };
 
 const formatarDataHora = (iso: string) => {
@@ -109,8 +149,8 @@ export const PainelGovernancaDialog = ({
             <Button
               variant="ghost"
               size="icon-sm"
-              title="Governança LGPD e controle de acesso (RBAC)"
-              aria-label="Governança LGPD e controle de acesso"
+              title="Privacidade (LGPD) e controle de acesso"
+              aria-label="Privacidade e controle de acesso"
             />
           )
         }
@@ -168,7 +208,11 @@ const ConteudoGovernanca = ({
       setIndexados(dados.indexados);
       setClassificacoes(dados.classificacoes);
     } catch (e) {
-      setErroAcao((e as Error).message);
+      setErroAcao(
+        e instanceof TypeError
+          ? "O sistema ainda está inicializando ou indisponível. Aguarde alguns instantes e tente novamente."
+          : (e as Error).message,
+      );
     } finally {
       setCarregandoDocs(false);
     }
@@ -182,7 +226,11 @@ const ConteudoGovernanca = ({
       setLogs(dados.items);
       setCadeia(dados.cadeia);
     } catch (e) {
-      setErroAcao((e as Error).message);
+      setErroAcao(
+        e instanceof TypeError
+          ? "O sistema ainda está inicializando ou indisponível. Aguarde alguns instantes e tente novamente."
+          : (e as Error).message,
+      );
     } finally {
       setCarregandoLogs(false);
     }
@@ -251,13 +299,13 @@ const ConteudoGovernanca = ({
   return (
     <>
       <header className="flex flex-col gap-1.5 px-[30px] pb-5">
-        <span className="rotulo tracking-[0.16em] text-primary">Governança · LGPD &amp; RBAC</span>
+        <span className="rotulo tracking-[0.16em] text-primary">Privacidade · LGPD &amp; Acesso</span>
         <DialogTitle className="text-[30px] leading-[1.1] tracking-[-0.01em]">
           Controle de acesso e privacidade
         </DialogTitle>
         <DialogDescription className="max-w-[640px] text-[14px] leading-[1.55]">
-          Defina o perfil de acesso das consultas e do leitor, execute a eliminação LGPD com verificação de zero
-          resíduo e confira a cadeia de integridade dos registros de governança.
+          Defina o perfil de acesso das consultas e do leitor, execute a eliminação LGPD com verificação completa e
+          confira a integridade do histórico de governança.
         </DialogDescription>
       </header>
 
@@ -302,7 +350,7 @@ const ConteudoGovernanca = ({
           <div className="flex flex-col gap-5">
             <section className="flex flex-col gap-2.5">
               <h3 className="rotulo tracking-[0.14em] text-muted-foreground">
-                Perfil de acesso ativo (RBAC por metadado)
+                Perfil de acesso ativo
               </h3>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {PERFIS_ORDENADOS.map((p: PerfilAcesso) => {
@@ -337,16 +385,16 @@ const ConteudoGovernanca = ({
                 })}
               </div>
               <p className="text-[12.5px] leading-relaxed text-muted-foreground">
-                Documentos acima do nível do perfil selecionado são filtrados diretamente no ChromaDB (Metadata
-                Filtering), no BM25, nas análises determinísticas e bloqueados (HTTP 403) no leitor de PDF. Você
-                também pode reclassificar cada documento clicando no rótulo sob o nome dele na barra lateral.
+                Documentos com nível de sigilo acima do perfil selecionado ficam ocultos das consultas, das análises e
+                do leitor de PDF. Você também pode alterar a classificação de cada documento clicando no rótulo abaixo
+                do nome dele na barra lateral.
               </p>
             </section>
 
             <section className="flex flex-col gap-2 rounded-sm border bg-card p-4">
               <div className="flex items-center justify-between gap-2">
                 <span className="rotulo tracking-[0.14em] text-muted-foreground">
-                  Pseudo-anonimização LGPD na ingestão
+                  Proteção automática de dados pessoais (LGPD)
                 </span>
                 <Badge
                   variant="outline"
@@ -358,17 +406,17 @@ const ConteudoGovernanca = ({
                   )}
                 >
                   {infoBackend === null
-                    ? "backend offline"
+                    ? "indisponível"
                     : infoBackend.lgpd_anonimizacao !== false
                       ? "ativa"
                       : "desligada"}
                 </Badge>
               </div>
               <p className="text-[13px] leading-relaxed text-muted-foreground">
-                Antes da vetorização e da gravação de coordenadas, o sistema substitui CPFs, RGs, e-mails, telefones e
-                nomes de pessoas físicas em qualificação civil por pseudônimos consistentes dentro do documento (ex.:{" "}
-                <code className="font-mono text-[11.5px]">[CPF_OCULTO_1]</code>), preservando nomes de empresas,
-                órgãos públicos, normas e cláusulas.
+                Ao importar documentos, o sistema oculta automaticamente CPFs, RGs, e-mails, telefones e nomes de
+                pessoas físicas usando identificadores consistentes no arquivo (ex.:{" "}
+                <code className="font-mono text-[11.5px]">[CPF_OCULTO_1]</code>), preservando empresas, órgãos públicos,
+                normas e cláusulas.
               </p>
             </section>
           </div>
@@ -387,19 +435,26 @@ const ConteudoGovernanca = ({
                   variant="outline"
                   disabled={executando}
                   onClick={rodarReconciliacao}
-                  title="Detecta e remove pais, vetores ou coordenadas órfãos entre os stores (REC-7)"
+                  title="Verifica e remove resíduos internos de documentos já excluídos"
                 >
                   <RefreshCw className="size-3" />
-                  Reconciliar órfãos
+                  Limpar resíduos
                 </Button>
               </div>
             </div>
 
             {relatorioOrfaos && (
               <div className="rounded-sm border border-primary/30 bg-primary/[0.05] px-3 py-2 text-[12.5px] text-foreground">
-                Reconciliação concluída: {relatorioOrfaos.pais_orfaos_removidos} pai(s) órfão(s),{" "}
-                {relatorioOrfaos.filhos_orfaos_removidos} vetor(es) órfão(s) e{" "}
-                {relatorioOrfaos.coordenadas_orfas_removidas} pasta(s) de coordenadas removidas.
+                {relatorioOrfaos.pais_orfaos_removidos +
+                  relatorioOrfaos.filhos_orfaos_removidos +
+                  relatorioOrfaos.coordenadas_orfas_removidas ===
+                0
+                  ? "Acervo íntegro: nenhum resíduo encontrado."
+                  : `Limpeza concluída: ${
+                      relatorioOrfaos.pais_orfaos_removidos +
+                      relatorioOrfaos.filhos_orfaos_removidos +
+                      relatorioOrfaos.coordenadas_orfas_removidas
+                    } registro(s) residual(is) removido(s) do índice.`}
               </div>
             )}
 
@@ -457,7 +512,7 @@ const ConteudoGovernanca = ({
                   onChange={(e) => setIncluirDossies(e.target.checked)}
                   className="accent-primary"
                 />
-                Eliminar também dossiês de reprodutibilidade que contenham trechos dos documentos selecionados
+                Eliminar também registros de consultas anteriores que contenham trechos dos documentos selecionados
               </label>
 
               {!confirmando ? (
@@ -476,8 +531,8 @@ const ConteudoGovernanca = ({
               ) : (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-destructive/40 bg-destructive/10 px-3 py-2.5">
                   <span className="text-[13px] text-destructive">
-                    Ação irreversível: apaga vetores, pais, coordenadas, arquivo
-                    {incluirDossies ? " e dossiês" : ""}. Confirmar?
+                    Ação irreversível: apaga o arquivo, seus dados de busca
+                    {incluirDossies ? " e registros de consultas vinculados" : ""}. Confirmar?
                   </span>
                   <div className="flex gap-1.5">
                     <Button size="xs" variant="ghost" onClick={() => setConfirmando(false)} disabled={executando}>
@@ -500,15 +555,15 @@ const ConteudoGovernanca = ({
                   </span>
                 </div>
                 <p className="text-muted-foreground">
-                  Zero resíduo verificado:{" "}
+                  Remoção completa verificada:{" "}
                   <strong className="text-foreground">
                     {certificado.verificacao_zero_residuo ? "Sim (confirmado)" : "Falha na verificação"}
                   </strong>{" "}
-                  · {certificado.eliminados.fatias} fatia(s), {certificado.eliminados.pais} pai(s),{" "}
-                  {certificado.eliminados.arquivos_originais} cópia(s), {certificado.eliminados.dossies} dossiê(s).
+                  · {certificado.eliminados.arquivos_originais} arquivo(s) e {certificado.eliminados.dossies}{" "}
+                  registro(s) de consulta removidos definitivamente.
                 </p>
                 <p className="truncate font-mono text-[11px] text-muted-foreground" title={certificado.certificado_sha256}>
-                  ID {certificado.certificado_id} · SHA-256 {certificado.certificado_sha256.slice(0, 24)}…
+                  Código {certificado.certificado_id} · Verificação {certificado.certificado_sha256.slice(0, 24)}…
                 </p>
               </div>
             )}
@@ -559,7 +614,7 @@ const ConteudoGovernanca = ({
             {carregandoLogs ? (
               <div className="flex items-center justify-center gap-2 py-8">
                 <Pontos />
-                <span className="rotulo text-muted-foreground">Lendo registro estruturado…</span>
+                <span className="rotulo text-muted-foreground">Carregando histórico de governança…</span>
               </div>
             ) : logs.length === 0 ? (
               <p className="rounded-sm border border-dashed py-8 text-center text-[13.5px] text-muted-foreground">
@@ -567,29 +622,32 @@ const ConteudoGovernanca = ({
               </p>
             ) : (
               <ul className="flex flex-col divide-y rounded-sm border bg-card">
-                {logs.map((ev) => (
-                  <li key={`${ev.seq}-${ev.entry_hash}`} className="flex flex-col gap-1 px-3.5 py-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-[10.5px] text-muted-foreground">#{ev.seq}</span>
-                        <span className="text-[13.5px] font-medium text-foreground">
-                          {ROTULO_EVENTO[ev.event_type] ?? ev.event_type}
+                {logs.map((ev) => {
+                  const detalhes = formatarDetalhesEvento(ev.payload);
+                  return (
+                    <li key={`${ev.seq}-${ev.entry_hash}`} className="flex flex-col gap-1 px-3.5 py-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-[10.5px] text-muted-foreground">#{ev.seq}</span>
+                          <span className="text-[13.5px] font-medium text-foreground">
+                            {ROTULO_EVENTO[ev.event_type] ?? ev.event_type}
+                          </span>
+                          {ev.level === "SECURITY" && (
+                            <Badge variant="outline" className="rotulo border-achado/40 text-[9px] text-achado">
+                              segurança
+                            </Badge>
+                          )}
+                        </div>
+                        <span className="font-mono text-[10.5px] text-muted-foreground">
+                          {formatarDataHora(ev.timestamp_iso)}
                         </span>
-                        {ev.level === "SECURITY" && (
-                          <Badge variant="outline" className="rotulo border-achado/40 text-[9px] text-achado">
-                            segurança
-                          </Badge>
-                        )}
                       </div>
-                      <span className="font-mono text-[10.5px] text-muted-foreground">
-                        {formatarDataHora(ev.timestamp_iso)}
-                      </span>
-                    </div>
-                    <p className="break-all font-mono text-[11px] text-muted-foreground">
-                      {JSON.stringify(ev.payload)}
-                    </p>
-                  </li>
-                ))}
+                      {detalhes && (
+                        <p className="break-words text-[12px] leading-snug text-muted-foreground">{detalhes}</p>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

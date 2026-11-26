@@ -13,7 +13,7 @@ import { useVisualizador } from "@/context/visualizadorContext";
 import { ROTULO_PERFIL, usePerfilAcesso } from "@/context/perfilAcessoContext";
 import { usePreferencias } from "@/context/preferenciasContext";
 import { chaveDoParecer, marcacoesDoParecer, primeiraComDestaque } from "@/features/visualizador/marcacoes";
-import { API_BASE_URL, apiService, type ParecerEstruturado } from "@/services/apiService";
+import { apiService, type ParecerEstruturado } from "@/services/apiService";
 import { useStatusBackend, type StatusBackend } from "@/hooks/useStatusBackend";
 import { useUsuario } from "@/hooks/useUsuario";
 import { avancarTrilha, encerrarTrilha, type EtapaViva } from "./trilha";
@@ -321,7 +321,7 @@ export const QueryTerminal = () => {
             {preferencias.dataReferenciaPadrao && (
               <Badge
                 variant="outline"
-                title={`Data de referência fixa das consultas (Diferencial #2): ${preferencias.dataReferenciaPadrao}. Altere em Configurações → Interface & Fluxo.`}
+                title={`Data de referência fixa para vigência de normas: ${preferencias.dataReferenciaPadrao}. Altere em Configurações → Interface & Fluxo.`}
                 className="rotulo h-[26px] shrink-0 rounded-md border-primary/40 bg-[color-mix(in_oklab,var(--primary)_7%,var(--card))] px-2.5 text-[10px] font-medium tracking-[0.1em] text-primary"
               >
                 Ref · {preferencias.dataReferenciaPadrao.split("-").reverse().join("/")}
@@ -330,10 +330,10 @@ export const QueryTerminal = () => {
             {perfil !== "administrador" && (
               <Badge
                 variant="outline"
-                title={`Perfil RBAC ativo: ${ROTULO_PERFIL[perfil]}. Altere no painel de governança (escudo na barra lateral).`}
+                title={`Perfil de acesso ativo: ${ROTULO_PERFIL[perfil]}. Altere em Privacidade e acesso (escudo na barra lateral).`}
                 className="rotulo h-[26px] shrink-0 rounded-md border-achado/40 bg-achado/10 px-2.5 text-[10px] font-medium tracking-[0.1em] text-achado"
               >
-                RBAC · {ROTULO_PERFIL[perfil]}
+                Acesso · {ROTULO_PERFIL[perfil]}
               </Badge>
             )}
             <StatusMotor status={status} modelo={info?.llm} detalhe={detalhe} />
@@ -430,10 +430,10 @@ export const QueryTerminal = () => {
   );
 };
 
-/** Falha de rede vira instrução; as demais mantêm a mensagem do backend. */
+/** Falha de rede vira instrução; as demais mantêm a mensagem de erro. */
 const mensagemDeErro = (error: unknown) =>
   error instanceof TypeError
-    ? `O backend não respondeu em ${API_BASE_URL}. Confira se o servidor está rodando e envie a pergunta de novo.`
+    ? "O sistema ainda está inicializando ou temporariamente indisponível. Aguarde alguns instantes e envie a pergunta novamente."
     : (error as Error).message;
 
 const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
@@ -479,7 +479,15 @@ const StatusMotor = ({
   detalhe?: string;
 }) => {
   const { rotulo, ponto, caixa } = STATUS[status];
-  const dica = detalhe ?? `Backend em ${API_BASE_URL}${modelo ? ` · modelo ${modelo}` : ""}`;
+  const dica =
+    detalhe ??
+    (status === "online"
+      ? `Sistema pronto${modelo ? ` · modelo ${modelo}` : ""}`
+      : status === "iniciando"
+        ? "Inicializando o sistema local, aguarde alguns instantes…"
+        : status === "verificando"
+          ? "Verificando disponibilidade do sistema…"
+          : "Sistema temporariamente indisponível");
 
   return (
     <Badge

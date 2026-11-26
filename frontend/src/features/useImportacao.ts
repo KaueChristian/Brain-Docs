@@ -27,7 +27,7 @@ const extensao = (nome: string) => nome.split(".").pop()?.toLowerCase() ?? "";
 /** Falha de rede vira instrução; as demais mantêm a mensagem do backend. */
 export const mensagemDeFalha = (err: unknown) =>
   err instanceof TypeError
-    ? "o backend não respondeu. Confira se o servidor está rodando."
+    ? "o sistema ainda não está pronto. Aguarde alguns instantes e tente novamente."
     : (err as Error).message;
 
 /**
