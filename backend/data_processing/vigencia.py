@@ -200,7 +200,7 @@ RE_NBC_ID = re.compile(r"\bNBC\s+([A-Z]{1,4})\s*(\d{1,4})\b")
 RE_NORMA_ID = re.compile(
     r"\b(lei(?:\s+complementar)?|decreto(?:-lei)?|resolu[cç][aã]o|instru[cç][aã]o\s+normativa|"
     r"portaria|ac[oó]rd[aã]o)"
-    r"(?:\s+[A-Za-zÇÃÕ]{2,10})?"                       # órgão: CFC, CVM, TCU
+    r"(?:\s+[A-Za-zÇÃÕ]{2,10}(?:/[A-Za-zÇÃÕ]{2,10})?)?"  # órgão: CFC, CVM, TCU, SGD/ME, SGD/MGI
     r"\s*(?:n[ºo°.]*|n[uú]mero)?\s*"
     r"(\d{1,3}(?:\.\d{3})+|\d+)"                        # número, com ou sem ponto de milhar
     r"(?:\s*/\s*(\d{4}))?",

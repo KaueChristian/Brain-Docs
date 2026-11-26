@@ -579,8 +579,9 @@ def _desvio_de_vigencia(item: ItemVigencia, ref, contexto: List[TrechoContexto])
     Resolução CFC nº 1.599/2020, publicada em 15 de março de 2020"), ela é
     conferida e localizada na página como qualquer outra citação — o que dá ao
     desvio as coordenadas para o leitor de PDF destacá-lo com o motivo (§1,
-    comportamento 2). Sem a frase no contexto, o desvio fica sem trecho, e o
-    markdown diz só em que arquivo.
+    comportamento 2). Em documentos longos (multi-pai), se a cláusula de
+    vigência não estava entre os trechos recuperados da pergunta, busca nos
+    demais pais do próprio arquivo no índice para preservar o destaque visual.
     """
     descricao = descrever(item, ref)
     if not item.trecho:
@@ -590,6 +591,33 @@ def _desvio_de_vigencia(item: ItemVigencia, ref, contexto: List[TrechoContexto])
             origem="sistema",
         )
     loc, arquivo, pagina = localizar_citacao(item.trecho, item.arquivo, None, contexto)
+    if loc.situacao == "nao_localizado":
+        from data_processing.vigencia_acervo import pais_do_arquivo
+
+        pais = pais_do_arquivo(item.arquivo)
+        if pais:
+            ctx_arquivo = []
+            for pai in pais:
+                meta = getattr(pai, "metadata", None) or {}
+                try:
+                    pi = int(meta.get("pagina_inicial") or meta.get("pagina"))
+                except (TypeError, ValueError):
+                    pi = None
+                try:
+                    pf = int(meta.get("pagina_final") or meta.get("pagina"))
+                except (TypeError, ValueError):
+                    pf = pi
+                ctx_arquivo.append(
+                    TrechoContexto(
+                        arquivo=item.arquivo,
+                        conteudo=getattr(pai, "page_content", "") or "",
+                        pagina_inicial=pi,
+                        pagina_final=pf,
+                    )
+                )
+            loc_arq, arq_real, pag_real = localizar_citacao(item.trecho, item.arquivo, None, ctx_arquivo)
+            if loc_arq.situacao in ("conferido", "local_corrigido"):
+                loc, arquivo, pagina = loc_arq, arq_real, pag_real
     if loc.situacao == "local_corrigido":
         # Ninguém declarou página, então não há o que corrigir: o trecho foi achado.
         loc = loc.model_copy(update={"situacao": "conferido", "pagina_declarada": None})
@@ -761,7 +789,27 @@ def verificar_parecer(
     nao_localizadas += [d for d in desvios if d.verificacao.situacao == "nao_localizado"]
 
     lacuna = modelo.lacuna.strip()
-    if estado == "EVIDENCIA_DIRETA" and not conferidas:
+    # Guarda-corpo da reconciliação em lote (#4): quando o código já localizou
+    # o documento e conferiu 100% das linhas da planilha, o 7B não pode declarar
+    # falsa abstenção (E02) nem "aproximação" quando todas as linhas foram
+    # verificadas sem divergências (R06).
+    if (
+        estado in ("ABSTENCAO", "APROXIMACAO_FUNDAMENTADA")
+        and isinstance(analise_aplicada, dict)
+        and analise_aplicada.get("tipo") == "reconciliacao"
+        and any((p.get("linhas_verificadas") or 0) > 0 for p in analise_aplicada.get("planilhas") or [])
+    ):
+        total_linhas_verif = sum(p.get("linhas_verificadas") or 0 for p in analise_aplicada.get("planilhas") or [])
+        rotulo_decl = "abstenção" if estado == "ABSTENCAO" else "aproximação fundamentada"
+        estado = "EVIDENCIA_DIRETA"
+        lacuna = ""
+        ajustes.insert(
+            0,
+            f"O modelo declarou {rotulo_decl}, mas o sistema já reconciliou {total_linhas_verif} linha(s) da planilha "
+            "contra as regras extraídas do documento; o estado foi corrigido para evidência direta (veja a seção "
+            "\"Reconciliação em lote\" e os Desvios Materiais).",
+        )
+    elif estado == "EVIDENCIA_DIRETA" and not conferidas:
         estado = "APROXIMACAO_FUNDAMENTADA"
         ajustes.append(
             "O modelo declarou evidência direta, mas nenhum trecho da Base Normativa foi localizado "

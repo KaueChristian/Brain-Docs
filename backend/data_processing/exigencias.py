@@ -1,5 +1,5 @@
 """
-Ceticismo ativo / deteccao de ausencia (diferencial #5, a metade que faltava):
+Ceticismo ativo / deteccao de ausencia:
 o que a norma (ou o documento-modelo) EXIGE e nao esta evidenciado no
 documento examinado -- nao so responder ao que foi perguntado.
 

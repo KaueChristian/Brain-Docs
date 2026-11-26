@@ -86,7 +86,7 @@ PADROES_JURISDICAO = [
 RE_NORMAS = re.compile(
     r"\b(?:Lei(?:\s+Complementar)?|Decreto(?:-Lei)?|Resolu[cç][aã]o|Instru[cç][aã]o\s+Normativa|"
     r"Portaria|Ac[oó]rd[aã]o|S[uú]mula|Medida\s+Provis[oó]ria)"
-    r"(?:\s+[A-ZÇÃÕ]{2,10})?"                 # orgao opcional: CFC, CVM, TCU
+    r"(?:\s+[A-ZÇÃÕ]{2,10}(?:/[A-ZÇÃÕ]{2,10})?)?"  # orgao opcional: CFC, CVM, TCU, SGD/ME, SGD/MGI
     r"\s*n?[ºo°.]?\s*(\d{1,3}(?:\.\d{3})*(?:/\d{2,4})?)",
     re.IGNORECASE,
 )
@@ -207,7 +207,7 @@ def detectar_jurisdicao(texto: str) -> str:
 
 
 def extrair_normas_citadas(texto: str, limite: int = 30) -> list:
-    """Normas referenciadas no texto. Alimenta o ceticismo ativo (diferencial #5)."""
+    """Normas referenciadas no texto. Alimenta o ceticismo ativo."""
     achados = []
     for m in RE_NORMAS.finditer(texto):
         achados.append(re.sub(r"\s+", " ", m.group(0)).strip())
@@ -276,7 +276,7 @@ def _revogacao_do_documento(amostra: str):
 
 def extrair_vigencia(texto: str) -> dict:
     """
-    Schema de vigencia temporal (diferencial #2).
+    Schema de vigencia temporal.
 
     Conservador de proposito: so afirma "revogado" ou uma data de fim quando o
     texto diz isso explicitamente. Na duvida devolve `indeterminado`, porque

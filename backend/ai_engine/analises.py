@@ -77,10 +77,10 @@ EXIGENCIAS = "exigencias"
 RECONCILIACAO = "reconciliacao"
 COMPARACAO = "comparacao"
 ROTULO_ANALISE = {
-    COMPLETUDE: "varredura completa do acervo (diferencial #1)",
-    EXIGENCIAS: "verificação de exigências não evidenciadas (diferencial #5)",
-    RECONCILIACAO: "reconciliação em lote da planilha contra o documento (diferencial #4)",
-    COMPARACAO: "comparação com o documento-modelo, seção a seção (diferencial #4)",
+    COMPLETUDE: "varredura completa do acervo",
+    EXIGENCIAS: "verificação de exigências não evidenciadas",
+    RECONCILIACAO: "reconciliação em lote da planilha contra o documento",
+    COMPARACAO: "comparação com o documento-modelo, seção a seção",
 }
 
 # Desvios que só o sistema emite (fora do esquema do modelo, como os do #2 e do #5).
@@ -684,10 +684,17 @@ def _preparar_reconciliacao(pergunta: str, escopo, dfs, perfil_acesso: Optional[
     dados = {"tipo": RECONCILIACAO, "documentos": sorted(regras_por_doc), "planilhas": resultados,
              "identificadores": identificadores}
     analise = Analise(RECONCILIACAO, dados, destination="HYBRID")
-    # As unidades de onde as regras saíram: é o que o modelo lê da regra (e o que ele pode citar).
+    # As unidades de onde as regras saíram + a unidade inicial (preâmbulo/cabeçalho)
+    # de cada documento com regra: em documentos longos as cláusulas financeiras
+    # dizem "o presente contrato" sem repetir o número ("142/2024"), o que levou
+    # o 7B a declarar falsa abstenção no E02 (24/11/2026).
     vistos, docs = set(), []
     for a in sorted(regras_por_doc):
-        for u in unidades_do_arquivo(a):
+        us = unidades_do_arquivo(a)
+        if us and us[0].chave not in vistos:
+            vistos.add(us[0].chave)
+            docs.append(documento_da_unidade(us[0]))
+        for u in us:
             if any(r.texto_marcado == u.texto_marcado for r in regras_por_doc[a]) and u.chave not in vistos:
                 vistos.add(u.chave)
                 docs.append(documento_da_unidade(u))
@@ -707,6 +714,14 @@ def texto_da_reconciliacao(d: Dict[str, Any]) -> str:
             f = p["filtro"]
             linhas.append(f"Só as linhas com {f['coluna']} = {f['valor']}; {f['linhas_excluidas']} linha(s) de outro(s) documento(s) ficaram fora.")
         linhas.append("Colunas usadas: " + ", ".join(f"{_ROTULO_COLUNA.get(k, k)} = {v}" for k, v in col.items() if v) + ".")
+        rn = p.get("resumo_numerico") or {}
+        partes_rn = []
+        if rn.get("soma_valores") is not None:
+            partes_rn.append(f"soma dos {rn.get('linhas_com_valor', p['linhas_verificadas'])} pagamento(s) = {reais(rn['soma_valores'])}")
+        if rn.get("data_min") and rn.get("data_max"):
+            partes_rn.append(f"período = {data_texto(rn['data_min'])} a {data_texto(rn['data_max'])}")
+        if partes_rn:
+            linhas.append("Totais apurados nas linhas conferidas: " + "; ".join(partes_rn) + ".")
         divergentes = {x["regra"]: x for x in p.get("divergencias") or []}
         nao_aplic = {x["regra"]: x for x in p.get("nao_aplicadas") or []}
         for r in p.get("regras") or []:
@@ -716,23 +731,37 @@ def texto_da_reconciliacao(d: Dict[str, Any]) -> str:
             elif r["id"] in nao_aplic:
                 estado = "não aplicada — " + nao_aplic[r["id"]]["motivo"]
             else:
-                estado = "sem divergência"
+                estado = "sem divergência (conformidade confirmada por código)"
             linhas.append(f"{r['id']} {_ROTULO_REGRA.get(r['tipo'], r['tipo'])}: {r['descricao']}{onde}: {estado}.")
+        if not divergentes and p.get("linhas_verificadas", 0) > 0:
+            linhas.append(
+                f"Resultado geral em {p['planilha']}: TODAS as {len(p.get('regras') or [])} regra(s) foram "
+                f"verificadas em 100% das {p['linhas_verificadas']} linha(s) e NENHUMA divergência foi encontrada "
+                "(CONFORMIDADE TOTAL — declare estado EVIDENCIA_DIRETA confirmando a conformidade)."
+            )
     return "\n".join(linhas)
 
 
 def _bloco_reconciliacao(d: Dict[str, Any]) -> str:
+    idents = d.get("identificadores") or {}
+    docs_desc = []
+    for nome in d.get("documentos") or []:
+        ident = idents.get(nome)
+        docs_desc.append(f"{nome} (identificador {ident})" if ident else nome)
     return "\n".join([
         "",
         "========================= RECONCILIAÇÃO EM LOTE =========================",
-        "O sistema extraiu, por código, as regras do(s) documento(s) "
-        + (_lista(d["documentos"]) if d.get("documentos") else "(nenhum documento com regra reconhecível)")
-        + " e aplicou cada uma a TODAS as linhas da planilha. O resultado, calculado por código:",
+        "O sistema JÁ identificou o(s) documento(s) "
+        + (_lista(docs_desc) if docs_desc else "(nenhum documento com regra reconhecível)")
+        + ", extraiu suas regras por código e aplicou cada uma a TODAS as linhas da planilha. O resultado, calculado por código:",
         d.get("resultado_texto") or "",
         "",
-        "Isto é um fato apurado pelo sistema. O cálculo já foi feito: nunca refaça a conta nem altere os números.",
-        f"No \"parecer\", diga quais regras divergem e em quais linhas. Para citar o resultado, use \"arquivo\": \"{ARQUIVO_RECONCILIACAO}\" e",
-        "\"pagina\": 0. O sistema já registra cada divergência em \"desvios_materiais\"; não as repita lá.",
+        "Isto é um fato apurado pelo sistema — o documento e a planilha JÁ estão no contexto e já foram reconciliados.",
+        "- NÃO declare ABSTENCAO nem afirme que o contrato/documento não consta no contexto.",
+        "- O cálculo já foi feito: nunca refaça a conta nem altere os números.",
+        "- No \"parecer\", use \"estado\": \"EVIDENCIA_DIRETA\" e indique de forma objetiva quais regras divergem, os valores principais e quantas linhas foram afetadas (ou confirme a conformidade se não houver divergências).",
+        f"- Para citar o resultado calculado, use \"arquivo\": \"{ARQUIVO_RECONCILIACAO}\" e \"pagina\": 0.",
+        "- O sistema já registra cada divergência em \"desvios_materiais\"; não as repita lá.",
         "==========================================================================",
     ])
 
@@ -780,9 +809,17 @@ def _aplicar_reconciliacao(d: Dict[str, Any], desvios, ajustes, extras, contexto
     # fora). A lista do que diverge, apurada por código, fica colada à conclusão.
     for p in d.get("planilhas") or []:
         regras = {r["id"]: r for r in p.get("regras") or []}
-        divergentes = [f"{x['regra']} {_ROTULO_REGRA.get(regras.get(x['regra'], {}).get('tipo'), '').lower()} "
-                       f"(linha{'s' if len(x['linhas']) > 1 else ''} {', '.join(str(l['linha']) for l in x['linhas'])})"
-                       for x in p.get("divergencias") or []]
+        divergentes = []
+        for x in p.get("divergencias") or []:
+            ls = x.get("linhas") or []
+            if len(ls) <= 20:
+                nums = ", ".join(str(l["linha"]) for l in ls)
+            else:
+                nums = ", ".join(str(l["linha"]) for l in ls[:20]) + f"... (+{len(ls) - 20}; total {len(ls)})"
+            divergentes.append(
+                f"{x['regra']} {_ROTULO_REGRA.get(regras.get(x['regra'], {}).get('tipo'), '').lower()} "
+                f"(linha{'s' if len(ls) > 1 else ''} {nums})"
+            )
         resumo = ("; ".join(divergentes) if divergentes else "nenhuma regra diverge")
         ajustes.insert(0, f"Reconciliação conferida pelo sistema em {p['planilha']} ({p['linhas_verificadas']} linhas): "
                           f"{resumo}. Se a conclusão acima omitir alguma, vale esta lista.")

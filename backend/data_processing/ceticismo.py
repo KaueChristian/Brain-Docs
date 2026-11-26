@@ -1,5 +1,5 @@
 """
-Ceticismo ativo (diferencial #5), fatia deterministica: norma citada no trecho
+Ceticismo ativo , fatia deterministica: norma citada no trecho
 em que o parecer se apoia e que NAO esta no acervo da auditoria.
 
 O que ja havia: o guarda-corpo do BUG-PRM-2 pega a norma que a PERGUNTA cita e

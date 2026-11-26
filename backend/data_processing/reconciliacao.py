@@ -56,7 +56,10 @@ _RE_PEDE_RECONCILIACAO = re.compile(
     r"|\bem\s+lote\b"
     r"|\b(?:confira|confronte|verifique|cheque|compare|cruze|valide|audite|analise)\b[^?]{0,80}?\b(?:tod[oa]s|cada|a\s+planilha|as\s+linhas)\b[^?]{0,60}?\b(?:" + _OBJETOS_DE_LOTE + r"|planilha)"
     r"|\b(?:tod[oa]s|cada)\s+(?:os\s+|as\s+|o\s+|a\s+)?(?:" + _OBJETOS_DE_LOTE + r")\b[^?]{0,100}?\b(?:contra|conforme|de\s+acordo|frente|em\s+rela[cç][aã]o|com\s+[oa]s?\b|respeita|atende|obedece|diverg)"
-    r"|\b(?:" + _OBJETOS_DE_LOTE + r")\b[^?]{0,60}?\b(?:divergem|divergentes?|irregulares?|fora\s+d[oa])\b",
+    r"|\b(?:" + _OBJETOS_DE_LOTE + r")\b[^?]{0,60}?\b(?:divergem|divergentes?|irregulares?|fora\s+d[oa])\b"
+    r"|\b(?:soma(?:t[oó]rio)?|total(?:\s+pago)?|valor(?:es)?(?:_pago)?|planilha|" + _OBJETOS_DE_LOTE + r")\b[^?]{0,120}?"
+    r"\b(?:ultrapass\w*|exced\w*|supera\w*|respeita\w*|bate[mr]?|acima\s+d[oa]|dentro\s+d[oa]|fora\s+d[oa])\b[^?]{0,80}?"
+    r"\b(?:valor\s+global|limite|teto|vig[eê]ncia|parcelas?|contrato|previst[oa]|estabelecid[oa])\b",
     re.IGNORECASE,
 )
 _RE_PEDE_COMPARACAO = re.compile(
@@ -129,8 +132,13 @@ def data_br(texto: Any) -> Optional[date]:
     return None
 
 
-def data_texto(d: Optional[date]) -> str:
-    return d.strftime("%d/%m/%Y") if d else "—"
+def data_texto(d: Any) -> str:
+    if not d:
+        return "—"
+    if isinstance(d, str):
+        parsed = data_br(d)
+        return parsed.strftime("%d/%m/%Y") if parsed else d
+    return d.strftime("%d/%m/%Y")
 
 
 # ======================================================================
@@ -359,13 +367,21 @@ class Linha:
 
 
 def _linhas(df, colunas: Dict[str, Optional[str]]) -> List[Linha]:
+    n = len(df)
+    ids = df[colunas["id"]].tolist() if colunas.get("id") else [None] * n
+    datas = df[colunas["data"]].tolist() if colunas.get("data") else [None] * n
+    valores = df[colunas["valor"]].tolist() if colunas.get("valor") else [None] * n
     saida = []
-    for i, (_, row) in enumerate(df.iterrows()):
-        ident = str(row[colunas["id"]]).strip() if colunas.get("id") else ""
+    for i in range(n):
+        raw_id = ids[i]
+        ident = "" if raw_id is None else str(raw_id).strip()
+        if ident.lower() == "nan":
+            ident = ""
         saida.append(Linha(
-            numero=i + 2, identificador=ident if ident.lower() != "nan" else "",
-            data=data_br(row[colunas["data"]]) if colunas.get("data") else None,
-            valor=valor_br(row[colunas["valor"]]) if colunas.get("valor") else None,
+            numero=i + 2,
+            identificador=ident,
+            data=data_br(datas[i]) if datas[i] is not None else None,
+            valor=valor_br(valores[i]) if valores[i] is not None else None,
         ))
     return saida
 
@@ -382,6 +398,16 @@ class Divergencia:
 
     def como_dict(self) -> Dict[str, Any]:
         return {"regra": self.regra.id, "linhas": [l.como_dict() for l in self.linhas], "resumo": self.resumo}
+
+
+MAX_LINHAS_NO_RESUMO = 20
+
+
+def _resumir_linhas(linhas: Sequence[Linha], limite: int = MAX_LINHAS_NO_RESUMO) -> str:
+    if len(linhas) <= limite:
+        return "; ".join(l.descrever() for l in linhas)
+    amostra = "; ".join(l.descrever() for l in linhas[:limite])
+    return f"{amostra}; ... (+{len(linhas) - limite} linha(s) — total: {len(linhas)})"
 
 
 def aplicar_regra(regra: Regra, linhas: List[Linha]) -> Tuple[Optional[Divergencia], Optional[str]]:
@@ -417,19 +443,19 @@ def aplicar_regra(regra: Regra, linhas: List[Linha]) -> Tuple[Optional[Divergenc
             return None, None
         alem = _ordem_cronologica(linhas)[int(regra.parametro):]
         return Divergencia(regra, alem, f"{len(linhas)} pagamentos para {regra.parametro} parcelas previstas; "
-                                        f"excedente(s): {'; '.join(l.descrever() for l in alem)}"), None
+                                        f"excedente(s): {_resumir_linhas(alem)}"), None
     if t == "VALOR_DA_PARCELA":
         fora = [l for l in com_valor if abs(l.valor - regra.parametro) > TOLERANCIA_CENTAVO]
         if not fora:
             return None, None
         return Divergencia(regra, fora, f"{len(fora)} de {len(com_valor)} pagamentos com valor diferente da parcela de "
-                                        f"{reais(regra.parametro)}: {'; '.join(l.descrever() for l in fora)}"), None
+                                        f"{reais(regra.parametro)}: {_resumir_linhas(fora)}"), None
     if t == "VALOR_MAXIMO":
         fora = [l for l in com_valor if l.valor > regra.parametro + TOLERANCIA_CENTAVO]
         if not fora:
             return None, None
         return Divergencia(regra, fora, f"{len(fora)} pagamento(s) acima de {reais(regra.parametro)}: "
-                                        f"{'; '.join(l.descrever() for l in fora)}"), None
+                                        f"{_resumir_linhas(fora)}"), None
     if t in ("DATA_FINAL", "DATA_INICIAL"):
         limite = date.fromisoformat(str(regra.parametro))
         fora = [l for l in com_data if (l.data > limite if t == "DATA_FINAL" else l.data < limite)]
@@ -437,7 +463,7 @@ def aplicar_regra(regra: Regra, linhas: List[Linha]) -> Tuple[Optional[Divergenc
             return None, None
         quando = "depois de" if t == "DATA_FINAL" else "antes de"
         return Divergencia(regra, fora, f"{len(fora)} pagamento(s) {quando} {data_texto(limite)}: "
-                                        f"{'; '.join(l.descrever() for l in fora)}"), None
+                                        f"{_resumir_linhas(fora)}"), None
     if t == "DUPLICIDADE":
         grupos: Dict[str, List[Linha]] = {}
         for l in linhas:
@@ -447,8 +473,13 @@ def aplicar_regra(regra: Regra, linhas: List[Linha]) -> Tuple[Optional[Divergenc
         if not repetidos:
             return None, None
         alem = [l for g in repetidos for l in g]
-        return Divergencia(regra, alem, "identificador repetido: " + "; ".join(
-            f"{g[0].identificador} nas linhas {', '.join(str(l.numero) for l in g)}" for g in repetidos)), None
+        amostra_g = repetidos[:MAX_LINHAS_NO_RESUMO]
+        texto_dup = "; ".join(
+            f"{g[0].identificador} nas linhas {', '.join(str(l.numero) for l in g)}" for g in amostra_g
+        )
+        if len(repetidos) > MAX_LINHAS_NO_RESUMO:
+            texto_dup += f"; ... (+{len(repetidos) - MAX_LINHAS_NO_RESUMO} grupo(s) — total: {len(repetidos)})"
+        return Divergencia(regra, alem, "identificador repetido: " + texto_dup), None
     return None, f"regra de tipo desconhecido ({t})"
 
 
@@ -463,15 +494,22 @@ class ResultadoPlanilha:
     regras: List[Regra]
     divergencias: List[Divergencia]
     nao_aplicadas: List[Dict[str, str]] = field(default_factory=list)
+    resumo_numerico: Optional[Dict[str, Any]] = None
 
     def como_dict(self) -> Dict[str, Any]:
-        return {
+        out = {
             "planilha": self.planilha, "documentos": list(self.documentos), "colunas": dict(self.colunas),
             "linhas_total": self.linhas_total, "linhas_verificadas": self.linhas_verificadas, "filtro": self.filtro,
             "regras": [r.como_dict() for r in self.regras],
             "divergencias": [d.como_dict() for d in self.divergencias],
             "nao_aplicadas": list(self.nao_aplicadas),
         }
+        if self.resumo_numerico is not None:
+            out["resumo_numerico"] = dict(self.resumo_numerico)
+        return out
+
+
+MAX_NUMEROS_EXCLUIDAS = 200
 
 
 def reconciliar_planilha(
@@ -488,10 +526,30 @@ def reconciliar_planilha(
     filtro = None
     numeros = [n for n in identificadores.values() if n]
     if colunas.get("contrato") and numeros:
+        # Passada única O(N) com chaves pré-computadas (antes `l not in dentro`
+        # fazia busca O(N*M) em lista e serializava dezenas de milhares de ints).
+        alvos = {_partes_numero(n) for n in numeros}
+        alvos.discard(())
         valores = df[colunas["contrato"]].tolist()
-        dentro = [l for l, v in zip(linhas, valores) if any(mesma_identificacao(v, n) for n in numeros)]
-        filtro = {"coluna": colunas["contrato"], "valor": ", ".join(numeros), "linhas_excluidas": total - len(dentro),
-                  "linhas_excluidas_numeros": [l.numero for l in linhas if l not in dentro]}
+        dentro: List[Linha] = []
+        excluidas_nums: List[int] = []
+        total_excluidas = 0
+        for l, v in zip(linhas, valores):
+            pv = _partes_numero(v)
+            if pv and pv in alvos:
+                dentro.append(l)
+            else:
+                total_excluidas += 1
+                if len(excluidas_nums) < MAX_NUMEROS_EXCLUIDAS:
+                    excluidas_nums.append(l.numero)
+        filtro = {
+            "coluna": colunas["contrato"],
+            "valor": ", ".join(numeros),
+            "linhas_excluidas": total_excluidas,
+            "linhas_excluidas_numeros": excluidas_nums,
+        }
+        if total_excluidas > MAX_NUMEROS_EXCLUIDAS:
+            filtro["linhas_excluidas_truncado"] = True
         linhas = dentro
 
     todas = list(regras)
@@ -506,8 +564,16 @@ def reconciliar_planilha(
             nao_aplicadas.append({"regra": regra.id, "tipo": regra.tipo, "motivo": motivo})
         elif div:
             divergencias.append(div)
+    com_valor = [l.valor for l in linhas if l.valor is not None]
+    com_data = [l.data for l in linhas if l.data is not None]
+    resumo_numerico = {
+        "soma_valores": round(sum(com_valor), 2) if com_valor else None,
+        "linhas_com_valor": len(com_valor),
+        "data_min": min(com_data).isoformat() if com_data else None,
+        "data_max": max(com_data).isoformat() if com_data else None,
+    }
     return ResultadoPlanilha(planilha, sorted(identificadores), colunas, total, len(linhas), filtro, todas,
-                             divergencias, nao_aplicadas)
+                             divergencias, nao_aplicadas, resumo_numerico)
 
 
 # ======================================================================

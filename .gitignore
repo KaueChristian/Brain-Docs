@@ -120,6 +120,9 @@ data/*.bak-*/
 # corpus sintético de validação — o gerador é que é versionado,
 # em backend/tools/gerar_corpus_validacao.py
 data/corpus_validacao/
+# corpus pesado de estresse (PDF longo + CSV 10k linhas) — gerador em
+# backend/tools/gerar_corpus_estresse.py
+data/corpus_estresse/
 
 # Caso a pasta data tenha um .gitkeep para manter a estrutura da pasta, vamos não ignorá-lo:
 !data/.gitkeep

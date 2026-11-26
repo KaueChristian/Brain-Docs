@@ -618,7 +618,10 @@ def get_condensed_question(question: str, history: List[ChatMessage], llm) -> st
         return question
     
     chat_history_str = "\n".join([f"{msg.role}: {msg.content}" for msg in history])
-    condense_prompt = f"""Dado o seguinte historico de conversa e uma pergunta de acompanhamento, reformule a pergunta de acompanhamento para ser uma pergunta independente (standalone), em Portugues do Brasil, contendo todo o contexto necessario para busca em documentos. Nao responda a pergunta, apenas reformule-a se necessario, ou retorne-a exatamente igual se ela ja for independente.
+    condense_prompt = f"""Dado o seguinte historico de conversa e uma pergunta de acompanhamento, reformule a pergunta de acompanhamento para ser uma pergunta independente (standalone), em Portugues do Brasil, contendo todo o contexto necessario para busca em documentos.
+Regras obrigatorias:
+- Nao responda a pergunta, apenas reformule-a se houver referencia implicita ao historico (como "e o prazo?", "e a multa dele?", "qual o valor disso?").
+- Se a pergunta de acompanhamento JA citar explicitamente o documento, edital, contrato, resolucao, portaria, norma ou assunto completo, retorne-a exatamente igual — NUNCA injete nomes ou numeros de outros contratos/documentos do historico anterior.
 
 Historico de Conversa:
 {chat_history_str}
@@ -753,6 +756,115 @@ def _mensagens(system_content: str, question: str, history: List[ChatMessage]):
     return messages
 
 
+_RE_ESTRUTURA_DOCUMENTAL = re.compile(
+    r"\b(?:cl[aá]usula|artigo|art\.?\s*\d|par[aá]grafo|anexo\s+[ivxlcdm\d]|lote\s+\d|"
+    r"edital|resolu[cç][aã]o|portaria|instru[cç][aã]o\s+normativa|lei\s+n|decreto|"
+    r"valor\s+global|vig[eê]ncia|garantia|multa|san[cç][oõ]es|reajuste|ipca|"
+    r"(?:previst[oa]|estabelecid[oa]|fixad[oa]|limite|teto|prazo)\s+(?:no|do|em|pelo)\s+(?:contrato|edital|documento|pdf)|"
+    r"subcontrata[cç][aã]o|pentest|testes?\s+de\s+intrus[aã]o|worm|rto\b|rpo\b|"
+    r"disponibilidade\s+mensal|ficha\s+operacional|sala\s+t[eé]cnica|esta[cç][oõ]es\s+atendidas|"
+    r"matriz\s+de\s+riscos?|foro\b|fiscal\s+t[eé]cnico|gestor\s+titular)\b",
+    re.IGNORECASE,
+)
+
+_RE_PEDIDO_TABULAR_EXPLICITO = re.compile(
+    r"\b(?:planilha|csv|json|tabela\s+de\s+pagamentos?|coluna|colunas|raz[aã]o|"
+    r"soma(?:t[oó]rio)?|m[eé]dia|mediana|agrup[ae]|total\s+pago|valor\s+total\s+pago|"
+    r"quantos\s+pagamentos|quantidade\s+de\s+pagamentos|quantas\s+linhas|"
+    r"(?:total|soma|m[eé]dia|pagamentos?|gastos?|lan[cç]amentos?|despesas?|quantidade|agrupad[oa]s?)\s+"
+    r"por\s+(?:status|fornecedor|contrato|unidade|centro|lote|m[eê]s|ano)|"
+    r"ordens?\s+banc[aá]rias?|notas?\s+fiscais|maior\s+pagamento|menor\s+pagamento|top\s+\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def _menciona_planilha_ou_coluna(question: str, planilhas_disp: list) -> bool:
+    q = question or ""
+    if _RE_PEDIDO_TABULAR_EXPLICITO.search(q):
+        return True
+    q_low = q.lower()
+    for df in planilhas_disp:
+        nome = getattr(df, "name", None)
+        if isinstance(nome, str) and nome.strip():
+            stem = os.path.splitext(nome)[0].lower()
+            if nome.lower() in q_low or (len(stem) >= 4 and stem in q_low):
+                return True
+        cols = getattr(df, "columns", None)
+        if cols is not None and hasattr(cols, "__iter__") and not isinstance(cols, (str, bytes)):
+            try:
+                for col in cols:
+                    c_str = str(col).strip().lower()
+                    if len(c_str) >= 4 and c_str not in ("contrato", "valor", "data") and c_str in q_low:
+                        return True
+            except Exception:
+                pass
+    return False
+
+
+def _parece_consulta_documental_nao_tabular(question: str, planilhas_disp: list) -> bool:
+    """
+    Guarda-corpo do roteador (achado E06/E07/E10B, 24/11/2026):
+    com uma planilha carregada na mesma auditoria, o 7B frequentemente manda
+    perguntas puramente textuais de PDF para TABULAR só porque a resposta é
+    um número ("Qual o valor global do contrato?", "Quantos pentests por ano?").
+
+    Retorna True quando a pergunta cita claramente estrutura normativa/contratual
+    de PDF e NÃO pede cálculo tabular nem referencia nenhuma planilha ou coluna real.
+    """
+    q = question or ""
+    if not _RE_ESTRUTURA_DOCUMENTAL.search(q):
+        return False
+    return not _menciona_planilha_ou_coluna(q, planilhas_disp)
+
+
+def _parece_consulta_hibrida(
+    question: str,
+    planilhas_disp: list,
+    escopo: Optional[set] = None,
+    perfil_acesso: Optional[str] = None,
+) -> bool:
+    """
+    Guarda-corpo do roteador (achado R10, 24/11/2026):
+    quando o 7B escolhe TABULAR para uma pergunta que explicitamente cruza
+    uma operação sobre a planilha (soma/valor_pago/planilha) COM uma regra
+    contratual/normativa de PDF (valor global, previsto no contrato, cláusula,
+    vigência), o Pandas sozinho não tem o PDF e pode inventar a regra contratual.
+    Se houver documento textual disponível no escopo, promove para HYBRID.
+    """
+    if not planilhas_disp:
+        return False
+    q = question or ""
+    if not (_RE_ESTRUTURA_DOCUMENTAL.search(q) and _menciona_planilha_ou_coluna(q, planilhas_disp)):
+        return False
+    if escopo is not None:
+        if any(not n.lower().endswith((".csv", ".json")) for n in escopo):
+            return True
+        return False
+    try:
+        from data_processing.unidades import arquivos_indexados
+        return bool(arquivos_indexados(None, perfil_acesso=perfil_acesso))
+    except Exception:
+        return False
+
+
+def _resumo_planilhas_roteador(planilhas_disp: list) -> str:
+    if not planilhas_disp:
+        return "Nenhuma planilha/CSV carregada nesta auditoria."
+    linhas = []
+    for df in planilhas_disp:
+        nome = getattr(df, "name", "planilha")
+        cols = getattr(df, "columns", None)
+        try:
+            col_list = [str(c) for c in list(cols)[:15]] if cols is not None else []
+        except Exception:
+            col_list = []
+        if col_list:
+            linhas.append(f"- {nome} (colunas: {', '.join(col_list)})")
+        else:
+            linhas.append(f"- {nome}")
+    return "\n".join(linhas)
+
+
 def rotear_pergunta(
     question: str,
     history: List[ChatMessage],
@@ -761,7 +873,8 @@ def rotear_pergunta(
     perfil_acesso: Optional[str] = None,
 ):
     """
-    Decide a ferramenta (TABULAR/SEMANTIC/HYBRID) e aplica o fallback do CTX-4.
+    Decide a ferramenta (TABULAR/SEMANTIC/HYBRID) e aplica o fallback do CTX-4
+    + guarda-corpo contra desvio indevido de perguntas de PDF para TABULAR.
     Devolve `(destino, justificativa)`; a justificativa vai para o dossiê de
     reprodutibilidade.
 
@@ -770,14 +883,24 @@ def rotear_pergunta(
     `escopo` (REC-9): "há planilha?" vale para as planilhas DA AUDITORIA.
     `perfil_acesso` (GOV-4): só conta planilhas autorizadas ao perfil RBAC.
     """
+    planilhas_disp = (
+        get_all_dataframes(escopo, perfil_acesso=perfil_acesso)
+        if perfil_acesso is not None
+        else get_all_dataframes(escopo)
+    )
     chat_history_str = "\n".join([f"{msg.role}: {msg.content}" for msg in history])
+    planilhas_str = _resumo_planilhas_roteador(planilhas_disp)
 
     routing_prompt = f"""Voce e o roteador de intencoes inteligente do sistema de auditoria 'Brain-Docs'.
 Seu trabalho e analisar a pergunta do usuario e o historico de conversa para decidir qual ferramenta deve ser acionada.
+
+Planilhas (CSV/JSON) disponiveis nesta auditoria:
+{planilhas_str}
+
 Opcoes de destino:
-- "TABULAR": Se a pergunta exigir calculos contabeis, filtros, somas, medias ou qualquer operacao com dados numericos contidos em planilhas (como CSV ou tabelas).
-- "SEMANTIC": Se a pergunta exigir interpretacao textual, busca de clausulas, termos de editais, leis ou leitura de PDFs/documentos normativos.
-- "HYBRID": Se a resposta exigir o cruzamento de ambas as ferramentas (ex: "O valor da nota fiscal X no PDF bate com a soma da planilha?").
+- "TABULAR": SOMENTE se a pergunta exigir calculos, somas, medias, contagens, filtros ou agrupamentos sobre as linhas/colunas das planilhas listadas acima (ou mencionar explicitamente planilha/CSV/pagamentos registrados).
+- "SEMANTIC": Se a pergunta exigir leitura ou busca em PDFs/documentos normativos (clausulas, prazos, valores pactuados no contrato, valor global, garantia, multa, reajuste, SLA, RTO/RPO, anexos, lotes, especificacoes, leis, normas, fiscais), MESMO QUE a resposta contenha numeros ou percentuais.
+- "HYBRID": Se a resposta exigir cruzar regras de um PDF com calculos sobre as planilhas listadas acima (ex: "O valor global no contrato PDF bate com a soma paga na planilha?").
 
 Historico de Conversa:
 {chat_history_str if chat_history_str else "Nenhum historico disponivel."}
@@ -814,18 +937,19 @@ Nao retorne nada alem do JSON estruturado.
     print(f"[Roteador] Destino selecionado: {destination} | Motivo: {reasoning}")
 
     # CTX-4: se o roteador (ou o fallback por erro acima) apontar TABULAR
-    # sem nenhuma planilha carregada, a rota antiga encerrava com uma
-    # não-resposta definitiva mesmo que a informação estivesse nos PDFs
-    # indexados. Degradar para SEMANTIC em vez de travar nesse beco sem saída.
-    planilhas_disp = (
-        get_all_dataframes(escopo, perfil_acesso=perfil_acesso)
-        if perfil_acesso is not None
-        else get_all_dataframes(escopo)
-    )
+    # sem nenhuma planilha carregada, degradar para SEMANTIC.
     if destination == "TABULAR" and not planilhas_disp:
         print("[Roteador] TABULAR selecionado sem planilhas carregadas — reclassificando para SEMANTIC.")
         destination = "SEMANTIC"
         reasoning = f"{reasoning} (reclassificado para SEMANTIC: sem planilhas carregadas)"
+    elif destination == "TABULAR" and _parece_consulta_documental_nao_tabular(question, planilhas_disp):
+        print("[Roteador] Pergunta trata de cláusula/documento normativo sem pedido tabular — reclassificando para SEMANTIC.")
+        destination = "SEMANTIC"
+        reasoning = f"{reasoning} (reclassificado para SEMANTIC: pergunta documental/contratual sem operação sobre planilha)"
+    elif destination == "TABULAR" and _parece_consulta_hibrida(question, planilhas_disp, escopo, perfil_acesso):
+        print("[Roteador] Pergunta cruza cálculo em planilha com regra contratual/normativa — promovendo para HYBRID.")
+        destination = "HYBRID"
+        reasoning = f"{reasoning} (reclassificado para HYBRID: pergunta cruza operação em planilha com regra de documento)"
 
     return destination, reasoning
 
