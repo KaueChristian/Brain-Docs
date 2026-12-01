@@ -118,6 +118,24 @@ class Settings:
     # Etapa 2 (diferencial #3): registro imutável de consultas, dossiês e
     # pista de auditoria para reprodutibilidade e determinismo.
     AUDIT_LOG_DIR = os.getenv("AUDIT_LOG_DIR", "../data/audit_logs")
+    # Etapa 7 (GOV-4, Fase 5): log estruturado encadeado (JSONL com cadeia
+    # SHA-256) para eventos de governança, LGPD, RBAC e eliminações.
+    GOVERNANCE_LOG_DIR = os.getenv("GOVERNANCE_LOG_DIR", "../data/governance_logs")
+    # Etapa 7 (GOV-4, Fase 5): pseudo-anonimização LGPD determinística antes da
+    # vetorização e gravação de coordenadas (CPF, RG, e-mail, telefone, nomes
+    # qualificados de pessoas físicas).
+    LGPD_ANONYMIZATION_ENABLED = os.getenv("LGPD_ANONYMIZATION_ENABLED", "true").lower() == "true"
+    # Etapa 7 (GOV-4, Fase 5): classificação RBAC padrão quando o documento não
+    # traz marcação explícita nem é normativo público.
+    RBAC_DEFAULT_LEVEL = os.getenv("RBAC_DEFAULT_LEVEL", "interno")
+    # Preferências operacionais persistidas pela tela de Configurações e Perfil
+    # (`GET/PATCH /api/settings`). Sobrepõe os padrões ao subir o servidor sem
+    # exigir edição manual de `.env`.
+    RUNTIME_SETTINGS_PATH = os.getenv("RUNTIME_SETTINGS_PATH", "../data/runtime_settings.json")
+    AUDITOR_AREA_ATUACAO = os.getenv("AUDITOR_AREA_ATUACAO", "geral")
+    AUDITOR_ESTILO_PARECER = os.getenv("AUDITOR_ESTILO_PARECER", "padrao")
+    AUDITOR_FOCO_PROFISSIONAL = os.getenv("AUDITOR_FOCO_PROFISSIONAL", "")
+    AUDITOR_INSTRUCOES_ADICIONAIS = os.getenv("AUDITOR_INSTRUCOES_ADICIONAIS", "")
     # Quanto a remocao espera a indexacao cancelada parar (ela para entre
     # paginas/lotes, nao no meio de uma chamada ao modelo de OCR/embedding).
     INGEST_CANCEL_TIMEOUT = float(os.getenv("INGEST_CANCEL_TIMEOUT", "180"))

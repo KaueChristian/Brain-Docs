@@ -74,12 +74,19 @@ TIPO_DESVIO_VIGENCIA = "NORMA_FORA_DE_VIGENCIA"
 # Diferencial #5 (fatia determinística): o fundamento remete a uma norma que não
 # está na auditoria. Também só do sistema, pelo mesmo motivo.
 TIPO_DESVIO_SEM_LASTRO = "NORMA_CITADA_AUSENTE"
+# Diferenciais #5 (exigência não evidenciada) e #4 (reconciliação, comparação com
+# o modelo): achados das análises de `ai_engine/analises.py`, também só do sistema.
+TIPOS_DESVIO_ANALISE = ("EXIGENCIA_NAO_EVIDENCIADA", "DIVERGENCIA_RECONCILIACAO", "SECAO_AUSENTE", "SECAO_DIVERGENTE")
 ROTULO_DESVIO = {
     "NAO_CONFORMIDADE": "Não conformidade",
     "LACUNA": "Lacuna",
     "CITACAO_INEXISTENTE": "Citação inexistente",
     TIPO_DESVIO_VIGENCIA: "Norma fora de vigência",
     TIPO_DESVIO_SEM_LASTRO: "Norma citada fora do acervo",
+    "EXIGENCIA_NAO_EVIDENCIADA": "Exigência não evidenciada",
+    "DIVERGENCIA_RECONCILIACAO": "Divergência na reconciliação",
+    "SECAO_AUSENTE": "Seção do modelo ausente",
+    "SECAO_DIVERGENTE": "Seção divergente do modelo",
 }
 
 # Limites do esquema: mais itens que isso não é parecer, é laço de repetição
@@ -177,6 +184,8 @@ class ParecerModelo(BaseModel):
     lacuna: str = ""
     base_normativa: List[ItemBaseModelo] = Field(default_factory=list)
     desvios_materiais: List[DesvioModelo] = Field(default_factory=list)
+    # Campos que só o esquema de uma análise pede (as "avaliacoes" do #5).
+    extras: Dict[str, Any] = Field(default_factory=dict)
 
 
 class CaixaTrecho(BaseModel):
@@ -217,7 +226,8 @@ class EvidenciaVerificada(BaseModel):
 
 
 class DesvioVerificado(BaseModel):
-    tipo: Literal["NAO_CONFORMIDADE", "LACUNA", "CITACAO_INEXISTENTE", "NORMA_FORA_DE_VIGENCIA", "NORMA_CITADA_AUSENTE"]
+    tipo: Literal["NAO_CONFORMIDADE", "LACUNA", "CITACAO_INEXISTENTE", "NORMA_FORA_DE_VIGENCIA", "NORMA_CITADA_AUSENTE",
+                  "EXIGENCIA_NAO_EVIDENCIADA", "DIVERGENCIA_RECONCILIACAO", "SECAO_AUSENTE", "SECAO_DIVERGENTE"]
     descricao: str
     arquivo: Optional[str] = None
     pagina: Optional[int] = None
@@ -260,6 +270,10 @@ class ParecerVerificado(BaseModel):
     # Diferencial #5: as normas que a auditoria tinha como documento próprio na
     # consulta (`NormasDoAcervo.como_dict`). A reexecução confere contra estas.
     normas_do_acervo: Optional[Dict[str, Any]] = None
+    # Diferenciais #1, #4 e #5: a análise determinística que a pergunta pediu
+    # (varredura, exigências, reconciliação, comparação) e o resultado dela —
+    # `ai_engine/analises.py`. None na consulta comum.
+    analise: Optional[Dict[str, Any]] = None
     origem: Literal["modelo", "sistema"] = "modelo"
 
 
@@ -565,8 +579,9 @@ def _desvio_de_vigencia(item: ItemVigencia, ref, contexto: List[TrechoContexto])
     Resolução CFC nº 1.599/2020, publicada em 15 de março de 2020"), ela é
     conferida e localizada na página como qualquer outra citação — o que dá ao
     desvio as coordenadas para o leitor de PDF destacá-lo com o motivo (§1,
-    comportamento 2). Sem a frase no contexto, o desvio fica sem trecho, e o
-    markdown diz só em que arquivo.
+    comportamento 2). Em documentos longos (multi-pai), se a cláusula de
+    vigência não estava entre os trechos recuperados da pergunta, busca nos
+    demais pais do próprio arquivo no índice para preservar o destaque visual.
     """
     descricao = descrever(item, ref)
     if not item.trecho:
@@ -576,6 +591,33 @@ def _desvio_de_vigencia(item: ItemVigencia, ref, contexto: List[TrechoContexto])
             origem="sistema",
         )
     loc, arquivo, pagina = localizar_citacao(item.trecho, item.arquivo, None, contexto)
+    if loc.situacao == "nao_localizado":
+        from data_processing.vigencia_acervo import pais_do_arquivo
+
+        pais = pais_do_arquivo(item.arquivo)
+        if pais:
+            ctx_arquivo = []
+            for pai in pais:
+                meta = getattr(pai, "metadata", None) or {}
+                try:
+                    pi = int(meta.get("pagina_inicial") or meta.get("pagina"))
+                except (TypeError, ValueError):
+                    pi = None
+                try:
+                    pf = int(meta.get("pagina_final") or meta.get("pagina"))
+                except (TypeError, ValueError):
+                    pf = pi
+                ctx_arquivo.append(
+                    TrechoContexto(
+                        arquivo=item.arquivo,
+                        conteudo=getattr(pai, "page_content", "") or "",
+                        pagina_inicial=pi,
+                        pagina_final=pf,
+                    )
+                )
+            loc_arq, arq_real, pag_real = localizar_citacao(item.trecho, item.arquivo, None, ctx_arquivo)
+            if loc_arq.situacao in ("conferido", "local_corrigido"):
+                loc, arquivo, pagina = loc_arq, arq_real, pag_real
     if loc.situacao == "local_corrigido":
         # Ninguém declarou página, então não há o que corrigir: o trecho foi achado.
         loc = loc.model_copy(update={"situacao": "conferido", "pagina_declarada": None})
@@ -592,6 +634,7 @@ def verificar_parecer(
     pergunta: Optional[str] = None,
     vigencia: Optional[ContextoVigencia] = None,
     normas: Optional[NormasDoAcervo] = None,
+    analise: Optional[Dict[str, Any]] = None,
 ) -> ParecerVerificado:
     """
     Confere o parecer do modelo contra o contexto e aplica as regras dos 3
@@ -600,7 +643,9 @@ def verificar_parecer(
     acrescenta, em código, o desvio de cada norma fora de vigência na data de
     referência e o aviso do que só merece nota — quer o modelo lembre ou não.
     `normas` (diferencial #5) acrescenta o desvio de cada norma que o fundamento
-    conferido cita e que a auditoria não tem.
+    conferido cita e que a auditoria não tem. `analise` (diferenciais #1, #4 e
+    #5): o resultado da análise do acervo que a pergunta pediu; os achados dela
+    entram como desvios do sistema (`ai_engine.analises.aplicar_analise`).
     """
     refs = list(referencias_nao_evidenciadas or [])
     ajustes: List[str] = []
@@ -732,12 +777,39 @@ def verificar_parecer(
         for c in citacoes_sem_lastro(fundamentos, normas, ja_apontadas):
             desvios.append(_desvio_sem_lastro(c, normas, paginas_do_fundamento.get((c.arquivo, c.pagina), [])))
 
-    conferidas = [e for e in base if e.verificacao.situacao in ("conferido", "local_corrigido")]
+    # Diferenciais #1, #4 e #5: os achados da análise do acervo, conferidos pelo código.
+    analise_aplicada = None
+    if analise is not None:
+        from ai_engine.analises import aplicar_analise
+
+        analise_aplicada = aplicar_analise(analise, desvios, ajustes, modelo.extras, contexto)
+
+    conferidas =[e for e in base if e.verificacao.situacao in ("conferido", "local_corrigido")]
     nao_localizadas = [e for e in base if e.verificacao.situacao == "nao_localizado"]
     nao_localizadas += [d for d in desvios if d.verificacao.situacao == "nao_localizado"]
 
     lacuna = modelo.lacuna.strip()
-    if estado == "EVIDENCIA_DIRETA" and not conferidas:
+    # Guarda-corpo da reconciliação em lote (#4): quando o código já localizou
+    # o documento e conferiu 100% das linhas da planilha, o 7B não pode declarar
+    # falsa abstenção (E02) nem "aproximação" quando todas as linhas foram
+    # verificadas sem divergências (R06).
+    if (
+        estado in ("ABSTENCAO", "APROXIMACAO_FUNDAMENTADA")
+        and isinstance(analise_aplicada, dict)
+        and analise_aplicada.get("tipo") == "reconciliacao"
+        and any((p.get("linhas_verificadas") or 0) > 0 for p in analise_aplicada.get("planilhas") or [])
+    ):
+        total_linhas_verif = sum(p.get("linhas_verificadas") or 0 for p in analise_aplicada.get("planilhas") or [])
+        rotulo_decl = "abstenção" if estado == "ABSTENCAO" else "aproximação fundamentada"
+        estado = "EVIDENCIA_DIRETA"
+        lacuna = ""
+        ajustes.insert(
+            0,
+            f"O modelo declarou {rotulo_decl}, mas o sistema já reconciliou {total_linhas_verif} linha(s) da planilha "
+            "contra as regras extraídas do documento; o estado foi corrigido para evidência direta (veja a seção "
+            "\"Reconciliação em lote\" e os Desvios Materiais).",
+        )
+    elif estado == "EVIDENCIA_DIRETA" and not conferidas:
         estado = "APROXIMACAO_FUNDAMENTADA"
         ajustes.append(
             "O modelo declarou evidência direta, mas nenhum trecho da Base Normativa foi localizado "
@@ -772,7 +844,8 @@ def verificar_parecer(
         base_normativa=base, desvios_materiais=desvios, relacao_evidencias=relacao,
         ajustes=ajustes, referencias_nao_evidenciadas=refs,
         vigencia=vigencia.como_dict() if vigencia is not None else None,
-        normas_do_acervo=normas.como_dict() if normas is not None else None, origem="modelo",
+        normas_do_acervo=normas.como_dict() if normas is not None else None,
+        analise=analise_aplicada, origem="modelo",
     )
 
 
@@ -823,6 +896,36 @@ def parecer_sem_documentos(
             else "A base documental indexada não contém trecho pertinente à pergunta."
         ),
         desvios_materiais=desvios, referencias_nao_evidenciadas=refs, origem="sistema",
+    )
+
+
+def parecer_bloqueado_rbac(
+    perfil: str,
+    bloqueados: List[str],
+    referencias_nao_evidenciadas: Optional[List[str]] = None,
+) -> ParecerVerificado:
+    """
+    Abstenção emitida pelo sistema quando o perfil RBAC ativo não tem permissão
+    para ler os documentos necessários (GOV-4, Fase 5). Nunca chama o modelo nem
+    vaza conteúdo dos documentos bloqueados.
+    """
+    refs = list(referencias_nao_evidenciadas or [])
+    lista = ", ".join(bloqueados)
+    texto = (
+        f"Acesso restrito pelo controle de acesso (RBAC): o perfil ativo '{perfil}' "
+        f"não possui permissão para consultar o(s) documento(s) do escopo ({lista}). "
+        "Nenhum conteúdo protegido foi entregue ao modelo; o sistema se abstém."
+    )
+    return ParecerVerificado(
+        estado="ABSTENCAO",
+        estado_declarado=None,
+        parecer=texto,
+        lacuna=f"Documento(s) bloqueado(s) pelo perfil '{perfil}': {lista}.",
+        ajustes=[
+            f"Controle de acesso (RBAC): {len(bloqueados)} documento(s) bloqueado(s) para o perfil '{perfil}' ({lista})."
+        ],
+        referencias_nao_evidenciadas=refs,
+        origem="sistema",
     )
 
 
@@ -904,6 +1007,11 @@ def renderizar_markdown(p: ParecerVerificado) -> str:
     else:
         linhas.append("Nenhuma evidência documental sustenta este parecer.")
 
+    if p.analise:
+        from ai_engine.analises import secao_da_analise
+
+        linhas += secao_da_analise(p.analise)
+
     return "\n".join(linhas).strip()
 
 
@@ -937,6 +1045,20 @@ def _desvio_rascunho(item: dict) -> str:
     return texto
 
 
+_ROTULO_AVALIACAO = {"EVIDENCIADA": "evidenciada", "NAO_EVIDENCIADA": "não evidenciada", "NAO_APLICAVEL": "não aplicável"}
+
+
+def _avaliacao_rascunho(item: dict) -> str:
+    texto = str(item.get("id") or "")
+    situacao = item.get("situacao")
+    if situacao not in _ROTULO_AVALIACAO:
+        return texto
+    texto += f" — {_ROTULO_AVALIACAO[situacao]}"
+    if "justificativa" in item:
+        texto += f": {item.get('justificativa') or ''}"
+    return texto
+
+
 def renderizar_rascunho(dados: dict) -> str:
     """
     Markdown do parecer AINDA EM GERAÇÃO, a partir do JSON parcial, na ordem em
@@ -948,9 +1070,19 @@ def renderizar_rascunho(dados: dict) -> str:
     nem Relação de Evidências: isso só existe no parecer final, que substitui o
     rascunho quando o stream termina (e volta a pôr o Parecer no topo).
     """
-    if not isinstance(dados, dict) or "base_normativa" not in dados:
+    if not isinstance(dados, dict):
         return ""
-    partes = ["## Base Normativa\n"]
+    # Diferencial #5: as avaliações das exigências vêm antes de tudo (a ordem do esquema da análise).
+    previas = []
+    if "avaliacoes" in dados:
+        previas.append("## Exigências verificadas\n")
+        for item in dados.get("avaliacoes") or []:
+            if isinstance(item, dict) and item.get("id"):
+                previas.append("\n- " + _avaliacao_rascunho(item))
+        previas.append("\n\n")
+    if "base_normativa" not in dados:
+        return "".join(previas[:-1]) if previas else ""
+    partes = previas + ["## Base Normativa\n"]
     for item in dados.get("base_normativa") or []:
         if isinstance(item, dict):
             partes.append("\n- " + _item_rascunho(item))
@@ -1043,8 +1175,12 @@ def interpretar_saida(bruto: str) -> Tuple[Optional[ParecerModelo], Optional[str
                          trecho_citado=str(i.get("trecho_citado") or ""))
             for i in lista("desvios_materiais")
         ],
+        extras={k: v for k, v in dados.items() if k not in _CAMPOS_DO_PARECER},
     )
     return modelo, aviso
+
+
+_CAMPOS_DO_PARECER = {"parecer", "estado", "lacuna", "base_normativa", "desvios_materiais"}
 
 
 def _metadados(mensagem) -> Dict[str, Any]:
@@ -1062,6 +1198,7 @@ def finalizar_sintese(
     pergunta: Optional[str] = None,
     vigencia: Optional[ContextoVigencia] = None,
     normas: Optional[NormasDoAcervo] = None,
+    analise: Optional[Dict[str, Any]] = None,
 ) -> ResultadoSintese:
     """Interpreta, confere e renderiza a saída do modelo. Determinística: mesma saída → mesmo parecer."""
     modelo, aviso = interpretar_saida(bruto)
@@ -1071,7 +1208,7 @@ def finalizar_sintese(
         markdown = f"{texto}\n\n> **Verificação automática:** {aviso} Nada neste texto foi conferido contra os documentos."
         return ResultadoSintese(markdown + (aviso_corte if cortada else ""), None, bruto, cortada, metadados or {})
 
-    parecer = verificar_parecer(modelo, contexto, referencias_nao_evidenciadas, pergunta, vigencia, normas)
+    parecer = verificar_parecer(modelo, contexto, referencias_nao_evidenciadas, pergunta, vigencia, normas, analise)
     if aviso:
         parecer.ajustes.insert(0, aviso)
     markdown = renderizar_markdown(parecer) + (aviso_corte if cortada else "")
@@ -1088,12 +1225,13 @@ def sintetizar(
     pergunta: Optional[str] = None,
     vigencia: Optional[ContextoVigencia] = None,
     normas: Optional[NormasDoAcervo] = None,
+    analise: Optional[Dict[str, Any]] = None,
 ) -> ResultadoSintese:
     """Chamada síncrona ao modelo com saída restrita ao esquema, já conferida e renderizada."""
     resposta = llm.invoke(mensagens, format=formato or SCHEMA_PARECER)
     bruto = resposta.content if hasattr(resposta, "content") else str(resposta)
     meta = _metadados(resposta)
     return finalizar_sintese(bruto, meta.get("done_reason") == "length", contexto,
-                             referencias_nao_evidenciadas, aviso_corte, meta, pergunta, vigencia, normas)
+                             referencias_nao_evidenciadas, aviso_corte, meta, pergunta, vigencia, normas, analise)
 
 

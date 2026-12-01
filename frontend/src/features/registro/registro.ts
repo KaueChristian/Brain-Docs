@@ -94,7 +94,7 @@ const estadoDoErro = (erro: unknown): EstadoRegistro =>
     ? { tipo: "nao_encontrado" }
     : {
         tipo: "indisponivel",
-        motivo: erro instanceof TypeError ? "O backend não respondeu." : (erro as Error).message,
+        motivo: erro instanceof TypeError ? "O sistema ainda está indisponível." : (erro as Error).message,
       };
 
 export const lerRegistro = async (queryId: string, opcoes?: { fresco?: boolean }): Promise<EstadoRegistro> => {

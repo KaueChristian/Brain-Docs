@@ -23,9 +23,28 @@ def pastas_de_dados_temporarias(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "STRUCTURED_DATA_DIR", str(tmp_path / "structured"))
     monkeypatch.setattr(settings, "INGEST_JOURNAL_DIR", str(tmp_path / "ingest_journal"))
     monkeypatch.setattr(settings, "AUDIT_LOG_DIR", str(tmp_path / "audit_logs"))
+    monkeypatch.setattr(settings, "GOVERNANCE_LOG_DIR", str(tmp_path / "governance_logs"))
+    monkeypatch.setattr(settings, "RUNTIME_SETTINGS_PATH", str(tmp_path / "runtime_settings.json"))
+    # Mantém cada teste isolado de alterações em configurações de runtime.
+    from core.runtime_settings import padroes_de_fabrica
+    fabrica = padroes_de_fabrica()
+    monkeypatch.setattr(settings, "OLLAMA_LLM_MODEL", fabrica["llm_model"])
+    monkeypatch.setattr(settings, "OLLAMA_NUM_CTX", fabrica["num_ctx"])
+    monkeypatch.setattr(settings, "OLLAMA_NUM_PREDICT", fabrica["num_predict"])
+    monkeypatch.setattr(settings, "RELEVANCE_MIN_SCORE", fabrica["relevance_min_score"])
+    monkeypatch.setattr(settings, "LGPD_ANONYMIZATION_ENABLED", fabrica["lgpd_anonymization_enabled"])
+    monkeypatch.setattr(settings, "RBAC_DEFAULT_LEVEL", fabrica["rbac_default_level"])
+    monkeypatch.setattr(settings, "OCR_DESKEW", fabrica["ocr_deskew"])
+    monkeypatch.setattr(settings, "OCR_DENOISE", fabrica["ocr_denoise"])
+    monkeypatch.setattr(settings, "OCR_BINARIZE", fabrica["ocr_binarize"])
+    monkeypatch.setattr(settings, "AUDITOR_AREA_ATUACAO", fabrica["area_atuacao"])
+    monkeypatch.setattr(settings, "AUDITOR_ESTILO_PARECER", fabrica["estilo_parecer"])
+    monkeypatch.setattr(settings, "AUDITOR_FOCO_PROFISSIONAL", fabrica["foco_profissional"])
+    monkeypatch.setattr(settings, "AUDITOR_INSTRUCOES_ADICIONAIS", fabrica["instrucoes_adicionais"])
     # O dossiê pergunta ao Ollama o digest do modelo; nos testes isso só gastaria
     # o timeout de rede (e dependeria de o Ollama estar no ar).
     monkeypatch.setattr("api.routes.obter_digest_modelo", lambda *_a, **_k: None)
+    monkeypatch.setattr("api.routes.listar_modelos_ollama", lambda *_a, **_k: [])
     # Idem para a chamada crua que isola a síntese do cache de prompt: é HTTP
     # direto ao Ollama. Quem testa a ordem "isolar -> sintetizar" troca este
     # no-op por um gravador (ver `test_isolar_sintese.py`).
@@ -43,3 +62,18 @@ def registro_de_normas_vazio(monkeypatch):
     a todo parecer. Quem testa o registro troca este por um próprio.
     """
     monkeypatch.setattr("data_processing.vigencia_acervo._registro", lambda: {})
+
+
+@pytest.fixture(autouse=True)
+def unidades_de_um_indice_vazio(tmp_path, monkeypatch):
+    """
+    Diferenciais #1, #4 e #5: as análises leem o texto inteiro dos documentos no
+    docstore de verdade. Nos testes ele começa vazio (como o registro acima);
+    quem testa uma análise monta o próprio índice (`tests/apoio_analises.py`).
+    """
+    from data_processing import unidades
+    from data_processing.vector_ops import PersistentDocStore
+
+    vazio = PersistentDocStore(str(tmp_path / "pais_vazio"))
+    monkeypatch.setattr(unidades, "_docstore", lambda: vazio)
+    monkeypatch.setitem(unidades._cache, "carimbo", None)

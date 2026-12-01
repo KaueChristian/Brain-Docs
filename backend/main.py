@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.routes import router as api_router
+from core.runtime_settings import carregar_configuracoes_runtime
 from db.database import create_tables
 from data_processing import ingest_control
 from data_processing.document_ops import remover_documento
@@ -16,6 +17,7 @@ load_dotenv()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    carregar_configuracoes_runtime()
     print("Criando tabelas no banco de dados (SQLite local)...")
     create_tables()
     print("Tabelas criadas no banco de dados...")

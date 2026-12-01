@@ -7,11 +7,9 @@ import {
   Moon,
   PanelLeftClose,
   Plus,
-  Settings,
   Sun,
   Table2,
   Upload,
-  User,
   X,
 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
@@ -22,14 +20,18 @@ import { Marca } from "@/components/Marca";
 import { useCurrentAudit } from "@/context/CurrentAuditContext";
 import { useSidebar } from "@/context/SidebarContext";
 import { useUsuario } from "@/hooks/useUsuario";
+import { obterInfoArea, usePreferencias } from "@/context/preferenciasContext";
 import { useTema } from "@/context/themeContext";
 import type { AuditDoc } from "@/types/audit";
-import { apiService } from "@/services/apiService";
+import { apiService, type NivelAcesso, type PapelDoDocumento, type PapelNaAnalise } from "@/services/apiService";
 import { esquecerDocumentoNasAuditorias } from "@/services/documentService";
 import { marcarFonteRemovida } from "./home/historico";
 import { ehPdf } from "./visualizador/marcacoes";
-import { DocumentoImportado } from "./DocumentoImportado";
+import { DocumentoImportado, type PapelDoItem } from "./DocumentoImportado";
 import { ImportacaoEmCurso } from "./ImportacaoEmCurso";
+import { PainelGovernancaDialog } from "./governanca/PainelGovernancaDialog";
+import { ConfiguracoesDialog } from "./configuracoes/ConfiguracoesDialog";
+import { PerfilDialog } from "./perfil/PerfilDialog";
 import { mensagemDeFalha, useImportacao } from "./useImportacao";
 import { useCallback, useEffect, useState } from "react";
 import { auditService } from "@/services/auditService";
@@ -41,6 +43,7 @@ export const SideBar = () => {
   const { currentAudit, setCurrentAudit } = useCurrentAudit();
   const { auditsResumed, setAuditsResumed } = useAuditsResumed();
   const usuario = useUsuario();
+  const { perfilAuditor } = usePreferencias();
   const { tema, alternar: alternarTema } = useTema();
   const { estado: visualizador, abrirDocumento, esquecerDocumento } = useVisualizador();
 
@@ -112,6 +115,64 @@ export const SideBar = () => {
       registrarErro(`Não foi possível remover ${doc.name}: ${mensagemDeFalha(err)}`);
     } finally {
       setRemovendo(undefined);
+    }
+  };
+
+  // Diferenciais #4 e #5: o papel padrão de cada documento (referência ou
+  // examinado), calculado pelo backend a partir do tipo e do título. Sem
+  // backend, a lista fica sem o papel em vez de mostrar um palpite.
+  const nomesDosDocs = (currentAudit?.docs ?? []).map((d) => d.name).join("\n");
+  const [papeisPadrao, setPapeisPadrao] = useState<Record<string, PapelNaAnalise>>({});
+  const [classificacoes, setClassificacoes] = useState<Record<string, NivelAcesso>>({});
+  useEffect(() => {
+    const nomes = nomesDosDocs ? nomesDosDocs.split("\n") : [];
+    if (nomes.length === 0) return;
+    let vivo = true;
+    apiService
+      .papeisDosDocumentos(nomes)
+      .then((lista) => vivo && setPapeisPadrao(Object.fromEntries(lista.map((p) => [p.arquivo, p]))))
+      .catch(() => vivo && setPapeisPadrao({}));
+    apiService
+      .classificacoesDosDocumentos(nomes)
+      .then((mapa) => vivo && setClassificacoes(mapa))
+      .catch(() => vivo && setClassificacoes({}));
+    return () => {
+      vivo = false;
+    };
+  }, [nomesDosDocs]);
+
+  const NIVEIS_CICLO: NivelAcesso[] = ["publico", "interno", "confidencial", "restrito"];
+  const trocarNivelAcesso = async (doc: AuditDoc) => {
+    const atual = classificacoes[doc.name] ?? "interno";
+    const proximo = NIVEIS_CICLO[(NIVEIS_CICLO.indexOf(atual) + 1) % NIVEIS_CICLO.length];
+    try {
+      await apiService.atualizarClassificacaoDocumento(doc.name, proximo);
+      setClassificacoes((mapa) => ({ ...mapa, [doc.name]: proximo }));
+    } catch (err: unknown) {
+      console.error(err);
+      registrarErro(`Não foi possível alterar a classificação de ${doc.name}: ${mensagemDeFalha(err)}`);
+    }
+  };
+
+  const papelDoItem = (doc: AuditDoc): PapelDoItem | undefined => {
+    const padrao = papeisPadrao[doc.name];
+    if (!padrao) return undefined;
+    return { papel: doc.papel ?? padrao.papel, escolhido: !!doc.papel && doc.papel !== padrao.papel, motivo: padrao.motivo };
+  };
+
+  const trocarPapel = async (doc: AuditDoc) => {
+    const atual = papelDoItem(doc);
+    const auditId = currentAudit?.meta.id;
+    if (!atual || !auditId) return;
+    const novo: PapelDoDocumento = atual.papel === "referencia" ? "examinado" : "referencia";
+    // Voltar ao padrão apaga a escolha: o padrão do backend pode melhorar depois.
+    const escolha = novo === papeisPadrao[doc.name]?.papel ? undefined : novo;
+    try {
+      const docs = await auditService.definirPapel(auditId, doc.name, escolha);
+      setCurrentAudit((a) => (a && a.meta.id === auditId ? { ...a, docs } : a));
+    } catch (err: unknown) {
+      console.error(err);
+      registrarErro(`Não foi possível trocar o papel de ${doc.name}: ${mensagemDeFalha(err)}`);
     }
   };
 
@@ -263,6 +324,10 @@ export const SideBar = () => {
                     // O leitor só abre PDF: os demais tipos não têm página para mostrar.
                     onAbrir={ehPdf(d.name) ? () => abrirDocumento(d.name) : undefined}
                     onRemover={() => removerDocumento(d)}
+                    papel={papelDoItem(d)}
+                    onTrocarPapel={() => trocarPapel(d)}
+                    nivelAcesso={classificacoes[d.name]}
+                    onTrocarNivelAcesso={() => trocarNivelAcesso(d)}
                   />
                 </li>
               ))}
@@ -280,19 +345,20 @@ export const SideBar = () => {
 
             <p className="mt-2.5 shrink-0 font-mono text-[10px] leading-[1.45] text-muted-foreground">
               {currentAudit.docs.length === 0 && filaAqui.length === 0
-                ? "As perguntas desta auditoria consultam só os documentos importados aqui. PDF e TXT entram na busca documental; CSV e JSON, no cálculo sobre dados. Dá para escolher vários arquivos de uma vez."
-                : "As perguntas desta auditoria consultam só estes documentos. Os arquivos são indexados um por vez, e a ingestão pode levar de segundos a minutos conforme o tamanho e o tipo."}
+                ? "As perguntas desta auditoria consultam só os documentos importados aqui. PDF e TXT entram na leitura documental; CSV e JSON, nas análises de planilhas. Você pode importar vários arquivos de uma vez."
+                : "As perguntas desta auditoria consultam só estes documentos. Os arquivos são processados um por vez, podendo levar de segundos a minutos conforme o tamanho."}
             </p>
           </section>
         )}
 
         <footer className="flex h-[61px] shrink-0 items-center gap-2.5 border-t border-sidebar-border px-6">
-          <Button variant="ghost" size="icon-sm" title="Configurações" aria-label="Configurações">
-            <Settings />
-          </Button>
-          <Button variant="ghost" size="icon-sm" title="Usuário" aria-label="Usuário">
-            <User />
-          </Button>
+          <PainelGovernancaDialog
+            onDocumentosRemovidos={async (nomes) => {
+              for (const n of nomes) await aplicarRemocao(n);
+            }}
+          />
+          <ConfiguracoesDialog />
+          <PerfilDialog />
           <Button variant="ghost" size="icon-sm" title="Ajuda" aria-label="Ajuda">
             <HelpCircle />
           </Button>
@@ -305,7 +371,12 @@ export const SideBar = () => {
           >
             {tema === "escuro" ? <Sun /> : <Moon />}
           </Button>
-          <span className="rotulo ml-auto truncate text-muted-foreground">{usuario}</span>
+          <span
+            className="rotulo ml-auto truncate text-muted-foreground"
+            title={`${usuario}${perfilAuditor.cargo ? ` · ${perfilAuditor.cargo}` : ""} · ${obterInfoArea(perfilAuditor.areaAtuacao).rotulo}`}
+          >
+            {usuario}
+          </span>
         </footer>
       </div>
     </aside>

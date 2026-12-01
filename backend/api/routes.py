@@ -1,18 +1,50 @@
 import time
 import os
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
+from fastapi import APIRouter, Depends, Form, Header, HTTPException, Query, UploadFile, File
 from fastapi.responses import FileResponse, StreamingResponse, PlainTextResponse
 
-from api.models import ChatRequest, ChatResponse, ChatMessage, SourceItem
+from api.models import (
+    AnonimizacaoPreviewRequest,
+    ChatRequest,
+    ChatResponse,
+    ChatMessage,
+    ClassificacaoDocumentoRequest,
+    ErasureRequest,
+    RuntimeSettingsUpdateRequest,
+    SourceItem,
+)
+from core.audit_logger import listar_eventos, registrar_evento, verificar_cadeia_logs
+from core.runtime_settings import (
+    atualizar_configuracoes_runtime,
+    catalogos_configuracao,
+    obter_configuracoes_runtime,
+    padroes_de_fabrica,
+    restaurar_configuracoes_padrao,
+)
 from parsers.pdf_parser import PDFAgent
 from parsers.txt_parser import TXTAgent
 
 from data_processing.vector_ops import (
     Recuperacao,
+    reconciliar_orfaos,
     recuperar_documentos,
     invalidate_bm25_cache
 )
 from data_processing import ingest_control
+from data_processing.erasure import executar_direito_esquecimento
+from data_processing.ner_masking import anonimizar_texto
+from data_processing.rbac import (
+    DESCRICAO_PERFIL,
+    NIVEIS_ACESSO,
+    PERFIS_ACESSO,
+    atualizar_classificacao_documento,
+    documento_permitido,
+    listar_classificacoes,
+    nivel_do_arquivo_no_acervo,
+    remover_nivel_planilha,
+    validar_nivel,
+    validar_perfil,
+)
 from data_processing.vigencia import (
     ContextoVigencia, DataReferencia, aviso_de_contexto, data_de_referencia, e_desvio,
 )
@@ -38,7 +70,7 @@ from data_processing.reproducibility import (
     reexecutar_consulta,
     _calcular_sha256,
 )
-from ai_engine.llm_client import get_llm, isolar_sintese, obter_digest_modelo
+from ai_engine.llm_client import get_llm, isolar_sintese, listar_modelos_ollama, obter_digest_modelo
 from ai_engine.prompts import (
     ARQUIVO_CALCULO,
     bloco_alerta_vigencia,
@@ -53,10 +85,12 @@ from ai_engine.parecer import (
     ResultadoSintese,
     TrechoContexto,
     finalizar_sintese,
+    parecer_bloqueado_rbac,
     parecer_sem_documentos,
     renderizar_markdown,
     sintetizar,
 )
+from ai_engine.analises import Analise, contexto_extra, limpar, preparar_analise_segura
 from api.janela import conferir_janela, orcamento_do_contexto, preparar_historico
 from core.config import settings
 from dataclasses import dataclass, field
@@ -143,7 +177,16 @@ def montar_contexto(docs, sources, orcamento: Optional[int] = None, avisos: Opti
 
     return "\n\n---\n\n".join(partes), usadas
 
-def _indexar_arquivo(file: UploadFile, agent_class) -> dict:
+def _resolver_perfil(perfil_param: Optional[str], header_role: Optional[str]) -> Optional[str]:
+    """Valida e resolve o perfil RBAC (parâmetro explícito tem precedência sobre o cabeçalho)."""
+    bruto = perfil_param if perfil_param is not None else header_role
+    try:
+        return validar_perfil(bruto)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+def _indexar_arquivo(file: UploadFile, agent_class, nivel_acesso: Optional[str] = None) -> dict:
     """
     Indexa um arquivo garantindo que NUNCA sobre um documento pela metade.
 
@@ -157,12 +200,22 @@ def _indexar_arquivo(file: UploadFile, agent_class) -> dict:
     try:
         with ingest_control.indexando(nome) as controle:
             try:
-                agent = agent_class(file)
+                agent = agent_class(file, nivel_acesso=nivel_acesso) if nivel_acesso is not None else agent_class(file)
                 res = agent.process(controle.verificar)
                 res["filename"] = nome
                 if res.get("status") == "success":
                     controle.verificar()
                     controle.encerrar_limpo()
+                    registrar_evento(
+                        "INGEST_COMPLETED",
+                        {
+                            "filename": nome,
+                            "pages_processed": res.get("pages_processed", 0),
+                            "parent_documents": res.get("parent_documents", 0),
+                            "nivel_acesso": res.get("nivel_acesso"),
+                            "lgpd_entidades_mascaradas": res.get("lgpd_entidades_mascaradas", 0),
+                        },
+                    )
                     return res
                 motivo = res
             except IngestCancelled:
@@ -193,6 +246,8 @@ def _indexar_arquivo(file: UploadFile, agent_class) -> dict:
                     "message": f"{motivo.get('message', '')} (a limpeza do que foi indexado falhou: {e})",
                 }
             motivo.setdefault("filename", nome)
+            ev_tipo = "INGEST_CANCELLED" if motivo.get("status") == "cancelled" else "INGEST_FAILED"
+            registrar_evento(ev_tipo, {"filename": nome, "status": motivo.get("status")}, level="WARNING")
             return motivo
     except IngestEmAndamento:
         return {
@@ -204,24 +259,44 @@ def _indexar_arquivo(file: UploadFile, agent_class) -> dict:
 
 
 @router.post("/ingest")
-def ingest_document(files: list[UploadFile] = File(...)):
+def ingest_document(
+    files: list[UploadFile] = File(...),
+    nivel_acesso: Optional[str] = Form(default=None),
+):
     if not files or len(files) == 0:
         raise HTTPException(status_code=404, detail="ERRO: Nenhum arquivo encontrado.")
 
+    try:
+        nivel_validado = validar_nivel(nivel_acesso)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
     results = []
-    
+
     for file in files:
         ext = file.filename.split(".")[-1].lower()
-        
+
         # Ingestão de dados estruturados para Pandas (CSV/JSON)
         if ext in ["csv", "json"]:
             file_bytes = file.file.read()
-            save_structured_file(file_bytes, file.filename)
+            salvo = save_structured_file(file_bytes, file.filename, nivel_acesso=nivel_validado)
+            nome_salvo = os.path.basename(salvo)
+            nivel_efetivo = nivel_do_arquivo_no_acervo(nome_salvo)
+            registrar_evento(
+                "INGEST_COMPLETED",
+                {
+                    "filename": nome_salvo,
+                    "tipo": ext,
+                    "pages_processed": 1,
+                    "nivel_acesso": nivel_efetivo,
+                },
+            )
             results.append({
                 "filename": file.filename,
-                "status": "success", 
-                "message": f"Arquivo estruturado {ext.upper()} armazenado com sucesso.", 
-                "pages_processed": 1
+                "status": "success",
+                "message": f"Arquivo estruturado {ext.upper()} armazenado com sucesso.",
+                "pages_processed": 1,
+                "nivel_acesso": nivel_efetivo,
             })
             continue
 
@@ -230,19 +305,19 @@ def ingest_document(files: list[UploadFile] = File(...)):
             "pdf": PDFAgent,
             "txt": TXTAgent
         }
-        
+
         agent_class = AGENT_REGISTRY.get(ext)
 
         if not agent_class:
             results.append({
                 "filename": file.filename,
-                "status": "error", 
-                "message": "Extensão de arquivo inválida para processamento.", 
+                "status": "error",
+                "message": "Extensão de arquivo inválida para processamento.",
                 "pages_processed": 0
             })
             continue
 
-        results.append(_indexar_arquivo(file, agent_class))
+        results.append(_indexar_arquivo(file, agent_class, nivel_acesso=nivel_validado))
 
     # Depois de soltar a trava de cada arquivo: o BM25 reconstruido aqui ja ve o
     # estado final (indexado por inteiro ou purgado), nunca o intermediario.
@@ -270,6 +345,7 @@ def remover_documento_importado(filename: str = Query(..., min_length=1)):
         with ingest_control.exclusivo(nome, settings.INGEST_CANCEL_TIMEOUT):
             relatorio = remover_documento(nome)
             ingest_control.limpar_diario(nome)
+            remover_nivel_planilha(nome)
     except TimeoutError:
         raise HTTPException(
             status_code=409,
@@ -277,6 +353,15 @@ def remover_documento_importado(filename: str = Query(..., min_length=1)):
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Falha ao remover '{nome}': {e}")
+
+    registrar_evento(
+        "DOCUMENT_DELETED",
+        {
+            "filename": nome,
+            "indexacao_cancelada": estava_indexando,
+            **relatorio,
+        },
+    )
 
     return {
         "status": "success",
@@ -287,7 +372,11 @@ def remover_documento_importado(filename: str = Query(..., min_length=1)):
 
 
 @router.get("/documents/file")
-def abrir_documento_importado(filename: str = Query(..., min_length=1)):
+def abrir_documento_importado(
+    filename: str = Query(..., min_length=1),
+    perfil_acesso: Optional[str] = Query(default=None),
+    x_braindocs_role: Optional[str] = Header(default=None, alias="X-BrainDocs-Role"),
+):
     """
     O PDF indexado, para o leitor de documentos da tela (Etapa 4).
 
@@ -297,13 +386,40 @@ def abrir_documento_importado(filename: str = Query(..., min_length=1)):
     coordenada para mostrar. O nome nunca vira caminho sem a checagem de
     contencao (`caminho_do_documento`); o que nao estiver na pasta do acervo e
     404, sem dizer se existe em outro lugar do disco.
+
+    GOV-4 (RBAC): quando `perfil_acesso` (ou cabeçalho `X-BrainDocs-Role`) é
+    informado e incompatível com o nível de acesso do documento, devolve 403
+    Forbidden e registra `RBAC_ACCESS_DENIED` no log estruturado.
     """
     nome = filename.strip()
+    perfil = _resolver_perfil(perfil_acesso, x_braindocs_role)
     if not nome.lower().endswith(".pdf"):
         raise HTTPException(status_code=415, detail="Só documentos PDF podem ser abertos no leitor.")
     caminho = caminho_do_documento(nome)
     if caminho is None:
         raise HTTPException(status_code=404, detail=f"O documento '{nome}' não está no acervo.")
+
+    if perfil is not None:
+        nivel_doc = nivel_do_arquivo_no_acervo(nome)
+        if not documento_permitido({"nivel_acesso": nivel_doc} if nivel_doc else None, perfil):
+            registrar_evento(
+                "RBAC_ACCESS_DENIED",
+                {
+                    "rota": "/api/documents/file",
+                    "perfil_acesso": perfil,
+                    "filename": nome,
+                    "nivel_documento": nivel_doc or "restrito",
+                },
+                level="SECURITY",
+            )
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"Acesso negado: o documento '{nome}' tem classificação "
+                    f"'{nivel_doc or 'restrito'}', incompatível com o perfil '{perfil}'."
+                ),
+            )
+
     # `no-store`: reimportar um arquivo com o mesmo nome substitui a copia, e o
     # leitor nao pode mostrar a versao antiga sob coordenadas da nova.
     return FileResponse(
@@ -315,19 +431,164 @@ def abrir_documento_importado(filename: str = Query(..., min_length=1)):
     )
 
 
+@router.get("/documents/papeis")
+def papeis_dos_documentos(documentos: List[str] = Query(default=[])):
+    """
+    O papel PADRÃO de cada documento nas análises dos diferenciais #4 e #5
+    (`data_processing/papeis.py`): referência (a regra) ou examinado (o que se
+    confere), com o motivo. A tela mostra e deixa o auditor trocar; a escolha
+    dele vai em `papeis` na consulta e vence o padrão.
+    """
+    from data_processing.papeis import papeis_do_acervo
+
+    nomes = [d.strip() for d in documentos if d and d.strip()]
+    return {"papeis": papeis_do_acervo(nomes).como_dict()}
+
+
+@router.get("/documents/classificacoes")
+def obter_classificacoes_documentos(documentos: List[str] = Query(default=[])):
+    """GOV-4 (RBAC): nível de acesso atual de cada documento do acervo (ou dos pedidos)."""
+    nomes = [d.strip() for d in documentos if d and d.strip()]
+    return {
+        "classificacoes": listar_classificacoes(nomes if nomes else None),
+        "niveis": list(NIVEIS_ACESSO),
+        "perfis": {
+            p: {"niveis": sorted(ns), "descricao": DESCRICAO_PERFIL[p]}
+            for p, ns in PERFIS_ACESSO.items()
+        },
+    }
+
+
+@router.patch("/documents/classificacao")
+def alterar_classificacao_documento(req: ClassificacaoDocumentoRequest):
+    """GOV-4 (RBAC): atualiza o nível de acesso no ChromaDB e no docstore sem reindexar."""
+    nome = req.filename.strip()
+    if not nome:
+        raise HTTPException(status_code=422, detail="Nome de arquivo vazio.")
+    try:
+        return atualizar_classificacao_documento(nome, req.nivel_acesso)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Falha ao atualizar classificação de '{nome}': {e}")
+
+
 @router.get("/documents")
 def listar_documentos_indexados():
-    """Arquivos presentes no indice (para conferir remocoes) e os ainda em indexacao."""
+    """Arquivos presentes no indice (O(1) em memória, REC-5) e os ainda em indexacao."""
     from data_processing.vector_ops import _store
 
-    nomes = set()
-    for key in list(_store.yield_keys()):
-        doc = _store.mget([key])[0]
-        if doc and (doc.metadata or {}).get("nome_arquivo"):
-            nomes.add(doc.metadata["nome_arquivo"])
+    nomes = _store.arquivos() if hasattr(_store, "arquivos") else set()
     return {
         "indexados": sorted(nomes),
         "em_indexacao": sorted(ingest_control.nomes_em_indexacao()),
+        "classificacoes": listar_classificacoes(nomes),
+    }
+
+
+# --- Rotas de Governança LGPD (GOV-4) e Higiene do Índice (REC-7) -----------
+
+
+@router.post("/governance/erasure")
+def executar_esquecimento_lgpd(req: ErasureRequest):
+    """
+    GOV-4 (Right to Erasure — LGPD Art. 18, VI): elimina em lote documentos e/ou
+    `doc_ids` de todos os stores locais (ChromaDB, parent_store, coords_store,
+    cópias de upload, classificações e opcionalmente dossiês de auditoria),
+    verifica zero resíduo e emite certificado SHA-256 no log estruturado.
+    """
+    try:
+        return executar_direito_esquecimento(
+            filenames=req.filenames,
+            doc_ids=req.doc_ids,
+            motivo=req.motivo,
+            incluir_dossies=req.incluir_dossies,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except TimeoutError as e:
+        raise HTTPException(status_code=409, detail=f"Importação ainda em parada para '{e}'.")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Falha ao executar eliminação LGPD: {e}")
+
+
+@router.post("/governance/reconcile-orphans")
+def reconciliar_indice_orfaos():
+    """REC-7: detecta e remove pais/vetores/coordenadas órfãos entre os stores."""
+    try:
+        return reconciliar_orfaos()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Falha ao reconciliar órfãos: {e}")
+
+
+@router.get("/governance/logs")
+def consultar_logs_governanca(
+    limit: int = Query(100, ge=1, le=500),
+    event_type: Optional[str] = Query(default=None),
+):
+    """GOV-4: consulta o log estruturado encadeado com verificação ao vivo da cadeia SHA-256."""
+    return {
+        "cadeia": verificar_cadeia_logs(),
+        "items": listar_eventos(limit=limit, event_type=event_type),
+    }
+
+
+@router.post("/governance/anonymize")
+def simular_anonimizacao_lgpd(req: AnonimizacaoPreviewRequest):
+    """GOV-4: executa o filtro determinístico de pseudo-anonimização LGPD sobre um texto."""
+    res = anonimizar_texto(req.texto, ativo=True)
+    return {
+        "texto_anonimizado": res.texto,
+        "relatorio": res.relatorio.como_dict(),
+    }
+
+
+# --- Rotas de Configurações Operacionais e Perfil de Atuação ----------------
+
+
+@router.get("/settings")
+def obter_configuracoes():
+    """Retorna configurações operacionais ativas, catálogos, padrões de fábrica e modelos locais do Ollama."""
+    return {
+        "configuracoes": obter_configuracoes_runtime(),
+        "padroes": padroes_de_fabrica(),
+        "catalogos": catalogos_configuracao(),
+        "modelos_ollama": listar_modelos_ollama(),
+    }
+
+
+@router.patch("/settings")
+def atualizar_configuracoes(req: RuntimeSettingsUpdateRequest):
+    """Aplica em tempo real e persiste em disco as preferências operacionais e a área de atuação."""
+    patch = req.model_dump(exclude_none=True)
+    try:
+        atualizadas = atualizar_configuracoes_runtime(patch)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Falha ao gravar configurações: {e}")
+    return {
+        "configuracoes": atualizadas,
+        "padroes": padroes_de_fabrica(),
+        "catalogos": catalogos_configuracao(),
+        "modelos_ollama": listar_modelos_ollama(),
+    }
+
+
+@router.post("/settings/reset")
+def restaurar_configuracoes():
+    """Restaura todas as configurações operacionais para os padrões calibrados do Brain-Docs."""
+    try:
+        restauradas = restaurar_configuracoes_padrao()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Falha ao restaurar configurações: {e}")
+    return {
+        "configuracoes": restauradas,
+        "padroes": padroes_de_fabrica(),
+        "catalogos": catalogos_configuracao(),
+        "modelos_ollama": listar_modelos_ollama(),
     }
 
 class RouteDecision(BaseModel):
@@ -357,7 +618,10 @@ def get_condensed_question(question: str, history: List[ChatMessage], llm) -> st
         return question
     
     chat_history_str = "\n".join([f"{msg.role}: {msg.content}" for msg in history])
-    condense_prompt = f"""Dado o seguinte historico de conversa e uma pergunta de acompanhamento, reformule a pergunta de acompanhamento para ser uma pergunta independente (standalone), em Portugues do Brasil, contendo todo o contexto necessario para busca em documentos. Nao responda a pergunta, apenas reformule-a se necessario, ou retorne-a exatamente igual se ela ja for independente.
+    condense_prompt = f"""Dado o seguinte historico de conversa e uma pergunta de acompanhamento, reformule a pergunta de acompanhamento para ser uma pergunta independente (standalone), em Portugues do Brasil, contendo todo o contexto necessario para busca em documentos.
+Regras obrigatorias:
+- Nao responda a pergunta, apenas reformule-a se houver referencia implicita ao historico (como "e o prazo?", "e a multa dele?", "qual o valor disso?").
+- Se a pergunta de acompanhamento JA citar explicitamente o documento, edital, contrato, resolucao, portaria, norma ou assunto completo, retorne-a exatamente igual — NUNCA injete nomes ou numeros de outros contratos/documentos do historico anterior.
 
 Historico de Conversa:
 {chat_history_str}
@@ -492,24 +756,151 @@ def _mensagens(system_content: str, question: str, history: List[ChatMessage]):
     return messages
 
 
-def rotear_pergunta(question: str, history: List[ChatMessage], llm, escopo: Optional[set] = None):
+_RE_ESTRUTURA_DOCUMENTAL = re.compile(
+    r"\b(?:cl[aá]usula|artigo|art\.?\s*\d|par[aá]grafo|anexo\s+[ivxlcdm\d]|lote\s+\d|"
+    r"edital|resolu[cç][aã]o|portaria|instru[cç][aã]o\s+normativa|lei\s+n|decreto|"
+    r"valor\s+global|vig[eê]ncia|garantia|multa|san[cç][oõ]es|reajuste|ipca|"
+    r"(?:previst[oa]|estabelecid[oa]|fixad[oa]|limite|teto|prazo)\s+(?:no|do|em|pelo)\s+(?:contrato|edital|documento|pdf)|"
+    r"subcontrata[cç][aã]o|pentest|testes?\s+de\s+intrus[aã]o|worm|rto\b|rpo\b|"
+    r"disponibilidade\s+mensal|ficha\s+operacional|sala\s+t[eé]cnica|esta[cç][oõ]es\s+atendidas|"
+    r"matriz\s+de\s+riscos?|foro\b|fiscal\s+t[eé]cnico|gestor\s+titular)\b",
+    re.IGNORECASE,
+)
+
+_RE_PEDIDO_TABULAR_EXPLICITO = re.compile(
+    r"\b(?:planilha|csv|json|tabela\s+de\s+pagamentos?|coluna|colunas|raz[aã]o|"
+    r"soma(?:t[oó]rio)?|m[eé]dia|mediana|agrup[ae]|total\s+pago|valor\s+total\s+pago|"
+    r"quantos\s+pagamentos|quantidade\s+de\s+pagamentos|quantas\s+linhas|"
+    r"(?:total|soma|m[eé]dia|pagamentos?|gastos?|lan[cç]amentos?|despesas?|quantidade|agrupad[oa]s?)\s+"
+    r"por\s+(?:status|fornecedor|contrato|unidade|centro|lote|m[eê]s|ano)|"
+    r"ordens?\s+banc[aá]rias?|notas?\s+fiscais|maior\s+pagamento|menor\s+pagamento|top\s+\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def _menciona_planilha_ou_coluna(question: str, planilhas_disp: list) -> bool:
+    q = question or ""
+    if _RE_PEDIDO_TABULAR_EXPLICITO.search(q):
+        return True
+    q_low = q.lower()
+    for df in planilhas_disp:
+        nome = getattr(df, "name", None)
+        if isinstance(nome, str) and nome.strip():
+            stem = os.path.splitext(nome)[0].lower()
+            if nome.lower() in q_low or (len(stem) >= 4 and stem in q_low):
+                return True
+        cols = getattr(df, "columns", None)
+        if cols is not None and hasattr(cols, "__iter__") and not isinstance(cols, (str, bytes)):
+            try:
+                for col in cols:
+                    c_str = str(col).strip().lower()
+                    if len(c_str) >= 4 and c_str not in ("contrato", "valor", "data") and c_str in q_low:
+                        return True
+            except Exception:
+                pass
+    return False
+
+
+def _parece_consulta_documental_nao_tabular(question: str, planilhas_disp: list) -> bool:
     """
-    Decide a ferramenta (TABULAR/SEMANTIC/HYBRID) e aplica o fallback do CTX-4.
+    Guarda-corpo do roteador (achado E06/E07/E10B, 24/11/2026):
+    com uma planilha carregada na mesma auditoria, o 7B frequentemente manda
+    perguntas puramente textuais de PDF para TABULAR só porque a resposta é
+    um número ("Qual o valor global do contrato?", "Quantos pentests por ano?").
+
+    Retorna True quando a pergunta cita claramente estrutura normativa/contratual
+    de PDF e NÃO pede cálculo tabular nem referencia nenhuma planilha ou coluna real.
+    """
+    q = question or ""
+    if not _RE_ESTRUTURA_DOCUMENTAL.search(q):
+        return False
+    return not _menciona_planilha_ou_coluna(q, planilhas_disp)
+
+
+def _parece_consulta_hibrida(
+    question: str,
+    planilhas_disp: list,
+    escopo: Optional[set] = None,
+    perfil_acesso: Optional[str] = None,
+) -> bool:
+    """
+    Guarda-corpo do roteador (achado R10, 24/11/2026):
+    quando o 7B escolhe TABULAR para uma pergunta que explicitamente cruza
+    uma operação sobre a planilha (soma/valor_pago/planilha) COM uma regra
+    contratual/normativa de PDF (valor global, previsto no contrato, cláusula,
+    vigência), o Pandas sozinho não tem o PDF e pode inventar a regra contratual.
+    Se houver documento textual disponível no escopo, promove para HYBRID.
+    """
+    if not planilhas_disp:
+        return False
+    q = question or ""
+    if not (_RE_ESTRUTURA_DOCUMENTAL.search(q) and _menciona_planilha_ou_coluna(q, planilhas_disp)):
+        return False
+    if escopo is not None:
+        if any(not n.lower().endswith((".csv", ".json")) for n in escopo):
+            return True
+        return False
+    try:
+        from data_processing.unidades import arquivos_indexados
+        return bool(arquivos_indexados(None, perfil_acesso=perfil_acesso))
+    except Exception:
+        return False
+
+
+def _resumo_planilhas_roteador(planilhas_disp: list) -> str:
+    if not planilhas_disp:
+        return "Nenhuma planilha/CSV carregada nesta auditoria."
+    linhas = []
+    for df in planilhas_disp:
+        nome = getattr(df, "name", "planilha")
+        cols = getattr(df, "columns", None)
+        try:
+            col_list = [str(c) for c in list(cols)[:15]] if cols is not None else []
+        except Exception:
+            col_list = []
+        if col_list:
+            linhas.append(f"- {nome} (colunas: {', '.join(col_list)})")
+        else:
+            linhas.append(f"- {nome}")
+    return "\n".join(linhas)
+
+
+def rotear_pergunta(
+    question: str,
+    history: List[ChatMessage],
+    llm,
+    escopo: Optional[set] = None,
+    perfil_acesso: Optional[str] = None,
+):
+    """
+    Decide a ferramenta (TABULAR/SEMANTIC/HYBRID) e aplica o fallback do CTX-4
+    + guarda-corpo contra desvio indevido de perguntas de PDF para TABULAR.
     Devolve `(destino, justificativa)`; a justificativa vai para o dossiê de
     reprodutibilidade.
 
     Era o primeiro bloco do `chat`; virou função para que a rota de streaming
     use exatamente o mesmo roteamento, e não uma cópia que envelhece sozinha.
     `escopo` (REC-9): "há planilha?" vale para as planilhas DA AUDITORIA.
+    `perfil_acesso` (GOV-4): só conta planilhas autorizadas ao perfil RBAC.
     """
+    planilhas_disp = (
+        get_all_dataframes(escopo, perfil_acesso=perfil_acesso)
+        if perfil_acesso is not None
+        else get_all_dataframes(escopo)
+    )
     chat_history_str = "\n".join([f"{msg.role}: {msg.content}" for msg in history])
+    planilhas_str = _resumo_planilhas_roteador(planilhas_disp)
 
     routing_prompt = f"""Voce e o roteador de intencoes inteligente do sistema de auditoria 'Brain-Docs'.
 Seu trabalho e analisar a pergunta do usuario e o historico de conversa para decidir qual ferramenta deve ser acionada.
+
+Planilhas (CSV/JSON) disponiveis nesta auditoria:
+{planilhas_str}
+
 Opcoes de destino:
-- "TABULAR": Se a pergunta exigir calculos contabeis, filtros, somas, medias ou qualquer operacao com dados numericos contidos em planilhas (como CSV ou tabelas).
-- "SEMANTIC": Se a pergunta exigir interpretacao textual, busca de clausulas, termos de editais, leis ou leitura de PDFs/documentos normativos.
-- "HYBRID": Se a resposta exigir o cruzamento de ambas as ferramentas (ex: "O valor da nota fiscal X no PDF bate com a soma da planilha?").
+- "TABULAR": SOMENTE se a pergunta exigir calculos, somas, medias, contagens, filtros ou agrupamentos sobre as linhas/colunas das planilhas listadas acima (ou mencionar explicitamente planilha/CSV/pagamentos registrados).
+- "SEMANTIC": Se a pergunta exigir leitura ou busca em PDFs/documentos normativos (clausulas, prazos, valores pactuados no contrato, valor global, garantia, multa, reajuste, SLA, RTO/RPO, anexos, lotes, especificacoes, leis, normas, fiscais), MESMO QUE a resposta contenha numeros ou percentuais.
+- "HYBRID": Se a resposta exigir cruzar regras de um PDF com calculos sobre as planilhas listadas acima (ex: "O valor global no contrato PDF bate com a soma paga na planilha?").
 
 Historico de Conversa:
 {chat_history_str if chat_history_str else "Nenhum historico disponivel."}
@@ -546,13 +937,19 @@ Nao retorne nada alem do JSON estruturado.
     print(f"[Roteador] Destino selecionado: {destination} | Motivo: {reasoning}")
 
     # CTX-4: se o roteador (ou o fallback por erro acima) apontar TABULAR
-    # sem nenhuma planilha carregada, a rota antiga encerrava com uma
-    # não-resposta definitiva mesmo que a informação estivesse nos PDFs
-    # indexados. Degradar para SEMANTIC em vez de travar nesse beco sem saída.
-    if destination == "TABULAR" and not get_all_dataframes(escopo):
+    # sem nenhuma planilha carregada, degradar para SEMANTIC.
+    if destination == "TABULAR" and not planilhas_disp:
         print("[Roteador] TABULAR selecionado sem planilhas carregadas — reclassificando para SEMANTIC.")
         destination = "SEMANTIC"
         reasoning = f"{reasoning} (reclassificado para SEMANTIC: sem planilhas carregadas)"
+    elif destination == "TABULAR" and _parece_consulta_documental_nao_tabular(question, planilhas_disp):
+        print("[Roteador] Pergunta trata de cláusula/documento normativo sem pedido tabular — reclassificando para SEMANTIC.")
+        destination = "SEMANTIC"
+        reasoning = f"{reasoning} (reclassificado para SEMANTIC: pergunta documental/contratual sem operação sobre planilha)"
+    elif destination == "TABULAR" and _parece_consulta_hibrida(question, planilhas_disp, escopo, perfil_acesso):
+        print("[Roteador] Pergunta cruza cálculo em planilha com regra contratual/normativa — promovendo para HYBRID.")
+        destination = "HYBRID"
+        reasoning = f"{reasoning} (reclassificado para HYBRID: pergunta cruza operação em planilha com regra de documento)"
 
     return destination, reasoning
 
@@ -560,7 +957,7 @@ Nao retorne nada alem do JSON estruturado.
 @router.get("/status")
 def status():
     """
-    Modelos em uso, para a tela dizer a verdade sobre o que está rodando.
+    Modelos em uso e estado das camadas de governança, para a tela dizer a verdade sobre o que está rodando.
 
     O nome do modelo era escrito à mão no frontend ("llama3.1") e ficaria
     errado a cada troca de modelo. Também serve de checagem de "backend no ar".
@@ -570,6 +967,11 @@ def status():
         "embeddings": settings.OLLAMA_EMBEDDING_MODEL,
         "num_ctx": settings.OLLAMA_NUM_CTX,
         "num_predict": settings.OLLAMA_NUM_PREDICT,
+        "lgpd_anonimizacao": settings.LGPD_ANONYMIZATION_ENABLED,
+        "perfis_rbac": list(PERFIS_ACESSO.keys()),
+        "niveis_acesso": list(NIVEIS_ACESSO),
+        "area_atuacao": settings.AUDITOR_AREA_ATUACAO,
+        "estilo_parecer": settings.AUDITOR_ESTILO_PARECER,
     }
 
 
@@ -611,7 +1013,8 @@ def montar_prompt_sintese(destination: str, question: str, historico: List[ChatM
                           pandas_answer: Optional[str] = None,
                           ref: Optional[DataReferencia] = None,
                           escopo: Optional[set] = None,
-                          versoes: Optional[list] = None) -> PromptSintese:
+                          versoes: Optional[list] = None,
+                          analise: Optional[Analise] = None) -> PromptSintese:
     """
     Prompt de sistema da síntese, com o contexto documental cortado no
     orçamento CONTADO para esta consulta (CTX-1), e os trechos exatos que
@@ -621,8 +1024,13 @@ def montar_prompt_sintese(destination: str, question: str, historico: List[ChatM
     ela, a que a pergunta ancora ou hoje) e o alerta, quando há, entra no
     prompt. O orçamento conta o alerta dos documentos que PODEM entrar; o
     prompt final leva só o dos que de fato entraram.
+
+    Diferenciais #1, #4 e #5: com `analise`, `docs` são as unidades que a
+    análise leu, o bloco dela entra no prompt como fato apurado e o resultado
+    citável (a reconciliação) entra no contexto conferido.
     """
-    hibrido = destination == "HYBRID"
+    hibrido = destination == "HYBRID" and analise is None
+    bloco = analise.bloco if analise is not None else ""
     ref = ref or data_de_referencia(question)
     previa = avaliar_documentos_seguro(docs, ref, escopo, versoes)
     alerta_previa = bloco_alerta_vigencia(previa)
@@ -630,7 +1038,7 @@ def montar_prompt_sintese(destination: str, question: str, historico: List[ChatM
     if hibrido:
         sem_contexto = get_hybrid_system_prompt("", pandas_answer or "", pergunta=question, alerta_vigencia=alerta_previa)
     else:
-        sem_contexto = get_semantic_system_prompt("", pergunta=question, alerta_vigencia=alerta_previa)
+        sem_contexto = get_semantic_system_prompt("", pergunta=question, alerta_vigencia=alerta_previa, bloco_analise=bloco)
     orcamento = orcamento_do_contexto(sem_contexto, historico, question)
 
     context_str, sources = montar_contexto(docs, _fontes_dos_documentos(docs), orcamento=orcamento, avisos=avisos)
@@ -642,7 +1050,7 @@ def montar_prompt_sintese(destination: str, question: str, historico: List[ChatM
         system_content = get_hybrid_system_prompt(context_str, pandas_answer or "", pergunta=question, alerta_vigencia=alerta)
         refs = detectar_referencias_nao_evidenciadas(question, "\n".join([context_str or "", pandas_answer or ""]))
     else:
-        system_content = get_semantic_system_prompt(context_str, pergunta=question, alerta_vigencia=alerta)
+        system_content = get_semantic_system_prompt(context_str, pergunta=question, alerta_vigencia=alerta, bloco_analise=bloco)
         refs = detectar_referencias_nao_evidenciadas(question, context_str)
 
     contexto = [
@@ -655,9 +1063,27 @@ def montar_prompt_sintese(destination: str, question: str, historico: List[ChatM
     ]
     if hibrido and pandas_answer:
         contexto.append(TrechoContexto(arquivo=ARQUIVO_CALCULO, conteudo=pandas_answer))
+    if analise is not None:
+        contexto.extend(contexto_extra(analise.dados))
+        analise.marcar_contexto(len(usados))
 
     janela = {"orcamento_contexto_cl100k": orcamento, **conferir_janela(system_content, historico, question)}
     return PromptSintese(system_content, usados, sources, contexto, refs, janela, vigencia, normas_do_acervo(escopo))
+
+
+def parecer_da_analise_sem_modelo(analise: Analise):
+    """`(markdown, parecer)` quando a análise não tem o que perguntar ao modelo (nenhuma ocorrência, falta referência)."""
+    parecer = analise.sem_modelo
+    parecer.analise = limpar(dict(parecer.analise or analise.dados))
+    return renderizar_markdown(parecer), parecer
+
+
+def _com_aviso_de_falha(answer: str, parecer: Optional[ParecerVerificado], aviso: Optional[str], cortada: bool = False) -> str:
+    """A análise pedida falhou e a consulta seguiu pela busca comum: o parecer diz isso no topo."""
+    if not aviso or parecer is None:
+        return answer
+    parecer.ajustes.insert(0, aviso)
+    return renderizar_markdown(parecer) + (_aviso_corte() if cortada else "")
 
 
 def parecer_de_abstencao(question: str):
@@ -672,6 +1098,33 @@ def parecer_de_auditoria_vazia(question: str):
     return renderizar_markdown(parecer), parecer
 
 
+def parecer_de_bloqueio_rbac(question: str, perfil: str, bloqueados: List[str]):
+    """`(markdown, parecer)` quando o perfil RBAC bloqueia todos os documentos do escopo (GOV-4)."""
+    parecer = parecer_bloqueado_rbac(
+        perfil, bloqueados, detectar_referencias_nao_evidenciadas(question, "")
+    )
+    return renderizar_markdown(parecer), parecer
+
+
+def _com_aviso_rbac(
+    answer: str,
+    parecer: Optional[ParecerVerificado],
+    perfil: Optional[str],
+    bloqueados: List[str],
+    cortada: bool = False,
+) -> str:
+    """Avisa na 'Verificação automática' quando documentos da auditoria ficaram ocultos por RBAC."""
+    if not bloqueados or not perfil or parecer is None:
+        return answer
+    aviso = (
+        f"Controle de acesso (RBAC): {len(bloqueados)} documento(s) do escopo "
+        f"({', '.join(bloqueados)}) foram ocultados por excederem o perfil '{perfil}'."
+    )
+    if aviso not in parecer.ajustes:
+        parecer.ajustes.insert(0, aviso)
+    return renderizar_markdown(parecer) + (_aviso_corte() if cortada else "")
+
+
 def escopo_da_requisicao(request: ChatRequest) -> Optional[set]:
     """
     Os arquivos que esta consulta pode usar (REC-9): os da auditoria, como a tela
@@ -682,9 +1135,26 @@ def escopo_da_requisicao(request: ChatRequest) -> Optional[set]:
     return {nome.strip() for nome in request.documentos if nome and nome.strip()}
 
 
-def _recuperar(search_query: str, question: str, destination: str, escopo: Optional[set] = None,
-               ref: Optional[DataReferencia] = None) -> Recuperacao:
+def _recuperar(
+    search_query: str,
+    question: str,
+    destination: str,
+    escopo: Optional[set] = None,
+    ref: Optional[DataReferencia] = None,
+    perfil_acesso: Optional[str] = None,
+) -> Recuperacao:
     try:
+        if perfil_acesso is not None:
+            rec = recuperar_documentos(
+                search_query, filter_query=question, escopo=escopo, perfil_acesso=perfil_acesso
+            )
+            buscar_com_perfil = lambda sq, filter_query=None, escopo=None: recuperar_documentos(
+                sq, filter_query=filter_query, escopo=escopo, perfil_acesso=perfil_acesso
+            )
+            return aplicar_versao_vigente(
+                rec, ref or data_de_referencia(question), escopo,
+                buscar_com_perfil, search_query, question,
+            )
         rec = recuperar_documentos(search_query, filter_query=question, escopo=escopo)
         # Diferencial #2: a norma que estava em vigor na data entra na frente da revogada.
         return aplicar_versao_vigente(rec, ref or data_de_referencia(question), escopo,
@@ -717,21 +1187,18 @@ def _registrar_dossie(
     resposta_bruta: Optional[str] = None,
     parecer: Optional[ParecerVerificado] = None,
     escopo: Optional[set] = None,
+    formato: Optional[dict] = None,
+    perfil_acesso: Optional[str] = None,
+    bloqueados_rbac: Optional[List[str]] = None,
 ) -> Optional[str]:
     """
     Grava o dossiê de reprodutibilidade (Diferencial #3) e devolve o `query_id`.
 
-    Um único ponto de gravação para `chat` e `chat_stream` (eram quatro blocos
-    copiados). Decisão: se a gravação falhar, o parecer JÁ gerado é entregue
-    mesmo assim, o erro vai para o log e `query_id` sai `None` — perder uma
-    resposta de 1-2 minutos por falha de disco seria pior para o usuário do que
-    uma consulta sem registro, e a tela/laudo mostram a ausência do ID.
-
-    `history` é o histórico que FOI enviado ao modelo (já preparado, CTX-2): é
-    o que a reexecução precisa reenviar. Desde a Etapa 3 o dossiê guarda também
-    o JSON cru do modelo, o parecer conferido e o esquema da saída (PRM-3); desde
-    o REC-9, os documentos da auditoria que a busca podia usar (`escopo`).
+    Também registra o evento estruturado `QUERY_EXECUTED` no log encadeado de
+    governança (`core/audit_logger.py`, GOV-4), sem texto cru de documento.
     """
+    tempo_ms = int((time.perf_counter() - inicio_total) * 1000)
+    query_id: Optional[str] = None
     try:
         dossie = DossieConsulta(
             pergunta_original=question,
@@ -747,7 +1214,8 @@ def _registrar_dossie(
                 num_predict=settings.OLLAMA_NUM_PREDICT,
                 system_prompt_sha256=_calcular_sha256(system_content) if system_content else "",
                 llm_digest=obter_digest_modelo(settings.OLLAMA_LLM_MODEL),
-                formato_saida=SCHEMA_PARECER if system_content and resposta_bruta is not None else None,
+                # A análise do #5 pede um esquema próprio (as avaliações): o gravado é o que o modelo recebeu.
+                formato_saida=(formato or SCHEMA_PARECER) if system_content and resposta_bruta is not None else None,
             ),
             documentos_consultados=[
                 construir_documento_consultado(doc, src) for doc, src in zip(docs, sources)
@@ -756,23 +1224,42 @@ def _registrar_dossie(
             resposta=resposta,
             foi_cortada=cortada,
             etapas=etapas,
-            tempo_total_ms=int((time.perf_counter() - inicio_total) * 1000),
+            tempo_total_ms=tempo_ms,
             resposta_bruta=resposta_bruta,
             parecer_estruturado=parecer.model_dump() if parecer else None,
             escopo=sorted(escopo) if escopo is not None else None,
+            perfil_acesso=perfil_acesso,
         )
-        return salvar_dossie(dossie)
+        query_id = salvar_dossie(dossie)
     except Exception as e:
         print(f"[reproducibility] FALHA ao gravar o dossiê; o parecer foi entregue SEM registro de auditoria: {e}")
-        return None
+        query_id = None
+
+    registrar_evento(
+        "QUERY_EXECUTED",
+        {
+            "query_id": query_id,
+            "destination": destination,
+            "perfil_acesso": perfil_acesso,
+            "total_fontes": len(sources),
+            "bloqueados_rbac": list(bloqueados_rbac or []),
+            "estado": parecer.estado if parecer else None,
+            "tempo_total_ms": tempo_ms,
+        },
+    )
+    return query_id
 
 
 MOTIVO_AUDITORIA_VAZIA = "Auditoria sem documentos importados: o sistema se absteve sem rotear nem buscar (REC-9)."
 
 
 @router.post("/chat", response_model=ChatResponse)
-def chat(request: ChatRequest):
+def chat(
+    request: ChatRequest,
+    x_braindocs_role: Optional[str] = Header(default=None, alias="X-BrainDocs-Role"),
+):
     inicio_total = time.perf_counter()
+    perfil = _resolver_perfil(request.perfil_acesso, x_braindocs_role)
     llm = get_llm(temperature=TEMPERATURA_CONSULTA)
     question = request.question
     # CTX-2: o histórico é preparado uma vez e é o mesmo para tudo daqui em diante.
@@ -789,11 +1276,56 @@ def chat(request: ChatRequest):
         query_id = _registrar_dossie(
             question=question, history=history, destination="SEMANTIC", reasoning=MOTIVO_AUDITORIA_VAZIA,
             resposta=answer, etapas=[], inicio_total=inicio_total, parecer=parecer, escopo=escopo,
+            perfil_acesso=perfil,
         )
         return ChatResponse(answer=answer, sources=[], logs=[], query_id=query_id, parecer=parecer.model_dump())
 
+    # Diferenciais #1, #4 e #5: a pergunta (ORIGINAL) pede uma análise do acervo
+    # inteiro? Reconhecida por código, sem roteador nem reescrita da LLM.
     t0 = time.perf_counter()
-    destination, reasoning = rotear_pergunta(question, history, llm, escopo)
+    analise, falha_analise = (
+        preparar_analise_segura(question, escopo, request.papeis, perfil_acesso=perfil)
+        if perfil is not None
+        else preparar_analise_segura(question, escopo, request.papeis)
+    )
+    if analise is not None:
+        etapas = [_etapa("analisando", t0, analise.resumo())]
+        destination, reasoning = analise.destination, f"Análise determinística: {analise.rotulo}."
+        if analise.sem_modelo is not None:
+            answer, parecer = parecer_da_analise_sem_modelo(analise)
+            query_id = _registrar_dossie(
+                question=question, history=history, destination=destination, reasoning=reasoning,
+                resposta=answer, etapas=etapas, inicio_total=inicio_total, parecer=parecer, escopo=escopo,
+                perfil_acesso=perfil,
+            )
+            return ChatResponse(answer=answer, sources=[], logs=[], query_id=query_id, parecer=parecer.model_dump())
+        prompt = montar_prompt_sintese(destination, question, history, analise.documentos, ref=ref, escopo=escopo,
+                                       analise=analise)
+        t0 = time.perf_counter()
+        isolar_sintese()
+        try:
+            res = sintetizar(llm, _mensagens(prompt.system_content, question, history), prompt.contexto, prompt.refs,
+                             _aviso_corte(), formato=analise.formato, pergunta=question, vigencia=prompt.vigencia,
+                             normas=prompt.normas, analise=analise.dados)
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Falha na sintese da resposta: {e}")
+        etapas.append(_etapa("gerando", t0, {"janela": prompt.janela, "modelo": res.metadados}))
+        query_id = _registrar_dossie(
+            question=question, history=history, destination=destination, reasoning=reasoning,
+            resposta=res.markdown, etapas=etapas, inicio_total=inicio_total, docs=prompt.docs,
+            sources=prompt.sources, system_content=prompt.system_content, cortada=res.cortada,
+            resposta_bruta=res.bruto, parecer=res.parecer, escopo=escopo, formato=analise.formato,
+            perfil_acesso=perfil,
+        )
+        return ChatResponse(answer=res.markdown, sources=prompt.sources, logs=[], query_id=query_id,
+                            parecer=res.parecer.model_dump() if res.parecer else None)
+
+    t0 = time.perf_counter()
+    destination, reasoning = (
+        rotear_pergunta(question, history, llm, escopo, perfil_acesso=perfil)
+        if perfil is not None
+        else rotear_pergunta(question, history, llm, escopo)
+    )
     etapas = [_etapa("roteando", t0, {"destination": destination, "historico": preparado.resumo()})]
 
     sources: List[SourceItem] = []
@@ -805,10 +1337,15 @@ def chat(request: ChatRequest):
     cortada = False
     bruto: Optional[str] = None
     parecer: Optional[ParecerVerificado] = None
+    bloqueados_rbac: List[str] = []
 
     if destination == "TABULAR":
         t0 = time.perf_counter()
-        pandas_res = run_tabular_query(question, history, escopo)
+        pandas_res = (
+            run_tabular_query(question, history, escopo, perfil_acesso=perfil)
+            if perfil is not None
+            else run_tabular_query(question, history, escopo)
+        )
         etapas.append(_etapa("calculando", t0))
         answer = pandas_res["answer"]
         logs = pandas_res["logs"]
@@ -820,19 +1357,38 @@ def chat(request: ChatRequest):
 
         t0 = time.perf_counter()
         try:
-            rec = _recuperar(search_query, question, destination, escopo, ref)
+            rec = (
+                _recuperar(search_query, question, destination, escopo, ref, perfil_acesso=perfil)
+                if perfil is not None
+                else _recuperar(search_query, question, destination, escopo, ref)
+            )
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Falha ao recuperar documentos: {e}")
         etapas.append(_etapa("buscando", t0, _detalhes_busca(rec)))
+        bloqueados_rbac = list(rec.bloqueados_rbac)
+        if bloqueados_rbac and perfil is not None:
+            registrar_evento(
+                "RBAC_ACCESS_DENIED",
+                {"rota": "/api/chat", "perfil_acesso": perfil, "documentos": bloqueados_rbac},
+                level="SECURITY",
+            )
 
         if destination == "SEMANTIC" and rec.abstencao:
-            # REC-2: nenhum documento pertinente. O sistema se abstém sem chamar o modelo.
-            answer, parecer = parecer_de_abstencao(question)
+            if perfil is not None and bloqueados_rbac and not rec.candidatos:
+                answer, parecer = parecer_de_bloqueio_rbac(question, perfil, bloqueados_rbac)
+            else:
+                # REC-2: nenhum documento pertinente. O sistema se abstém sem chamar o modelo.
+                answer, parecer = parecer_de_abstencao(question)
+                answer = _com_aviso_rbac(answer, parecer, perfil, bloqueados_rbac)
         else:
             pandas_answer = None
             if destination == "HYBRID":
                 t0 = time.perf_counter()
-                pandas_res = run_tabular_query(question, history, escopo)
+                pandas_res = (
+                    run_tabular_query(question, history, escopo, perfil_acesso=perfil)
+                    if perfil is not None
+                    else run_tabular_query(question, history, escopo)
+                )
                 pandas_answer = pandas_res["answer"]
                 logs = pandas_res["logs"]
                 etapas.append(_etapa("calculando", t0))
@@ -853,14 +1409,16 @@ def chat(request: ChatRequest):
             except Exception as e:
                 raise HTTPException(status_code=500, detail=f"Falha na sintese da resposta: {e}")
             answer, parecer, bruto, cortada = res.markdown, res.parecer, res.bruto, res.cortada
+            answer = _com_aviso_rbac(answer, parecer, perfil, bloqueados_rbac, cortada)
             etapas.append(_etapa("gerando", t0, {"janela": prompt.janela, "modelo": res.metadados}))
 
+    answer = _com_aviso_de_falha(answer, parecer, falha_analise, cortada)
     query_id = _registrar_dossie(
         question=question, history=history, destination=destination, reasoning=reasoning,
         resposta=answer, etapas=etapas, inicio_total=inicio_total,
         search_query=search_query, docs=docs, sources=sources,
         system_content=system_content, cortada=cortada, resposta_bruta=bruto, parecer=parecer,
-        escopo=escopo,
+        escopo=escopo, perfil_acesso=perfil, bloqueados_rbac=bloqueados_rbac,
     )
     return ChatResponse(answer=answer, sources=sources, logs=logs, query_id=query_id,
                         parecer=parecer.model_dump() if parecer else None)
@@ -872,7 +1430,10 @@ def _sse(tipo: str, **payload) -> str:
 
 
 @router.post("/chat/stream")
-def chat_stream(request: ChatRequest):
+def chat_stream(
+    request: ChatRequest,
+    x_braindocs_role: Optional[str] = Header(default=None, alias="X-BrainDocs-Role"),
+):
     """
     Mesma resposta de `/api/chat`, entregue em pedacos conforme o modelo gera.
 
@@ -896,6 +1457,7 @@ def chat_stream(request: ChatRequest):
     resposta no fim -- nesse caso sai um `token` unico, em vez de fingir
     digitacao progressiva de um texto que ja estava pronto.
     """
+    perfil = _resolver_perfil(request.perfil_acesso, x_braindocs_role)
     question = request.question
     preparado = preparar_historico(request.history, question)
     history = preparado.mensagens
@@ -916,6 +1478,7 @@ def chat_stream(request: ChatRequest):
                     question=question, history=history, destination="SEMANTIC",
                     reasoning=MOTIVO_AUDITORIA_VAZIA, resposta=answer, etapas=etapas,
                     inicio_total=inicio_total, parecer=parecer, escopo=escopo,
+                    perfil_acesso=perfil,
                 )
                 yield _sse("done", sources=[], logs=[], query_id=query_id,
                            answer=answer, parecer=parecer.model_dump())
@@ -923,9 +1486,62 @@ def chat_stream(request: ChatRequest):
 
             llm = get_llm(temperature=TEMPERATURA_CONSULTA)
 
+            # Diferenciais #1, #4 e #5: análise do acervo inteiro, reconhecida na pergunta original.
+            t0 = time.perf_counter()
+            analise, falha_analise = (
+                preparar_analise_segura(question, escopo, request.papeis, perfil_acesso=perfil)
+                if perfil is not None
+                else preparar_analise_segura(question, escopo, request.papeis)
+            )
+            if analise is not None:
+                yield _sse("status", stage="analisando", analise=analise.tipo)
+                etapas.append(_etapa("analisando", t0, analise.resumo()))
+                destination, reasoning = analise.destination, f"Análise determinística: {analise.rotulo}."
+                if analise.sem_modelo is not None:
+                    answer, parecer = parecer_da_analise_sem_modelo(analise)
+                    yield _sse("token", text=answer)
+                    query_id = _registrar_dossie(
+                        question=question, history=history, destination=destination, reasoning=reasoning,
+                        resposta=answer, etapas=etapas, inicio_total=inicio_total, parecer=parecer, escopo=escopo,
+                        perfil_acesso=perfil,
+                    )
+                    yield _sse("done", sources=[], logs=[], query_id=query_id, answer=answer, parecer=parecer.model_dump())
+                    return
+                prompt = montar_prompt_sintese(destination, question, history, analise.documentos, ref=ref,
+                                               escopo=escopo, analise=analise)
+                yield _sse("status", stage="gerando", fontes=len(prompt.sources))
+                t0 = time.perf_counter()
+                isolar_sintese()
+                rascunho, cortada, metadados = Rascunho(), False, {}
+                for pedaco in llm.stream(_mensagens(prompt.system_content, question, history), format=analise.formato or SCHEMA_PARECER):
+                    conteudo = getattr(pedaco, "content", "")
+                    novo = rascunho.alimentar(conteudo) if isinstance(conteudo, str) and conteudo else ""
+                    if novo:
+                        yield _sse("token", text=novo)
+                    cortada = cortada or _foi_cortada(pedaco)
+                    meta = getattr(pedaco, "response_metadata", None) or {}
+                    metadados.update({k: meta[k] for k in ("prompt_eval_count", "eval_count", "done_reason") if k in meta})
+                res = finalizar_sintese(rascunho.bruto, cortada, prompt.contexto, prompt.refs, _aviso_corte(), metadados,
+                                        pergunta=question, vigencia=prompt.vigencia, normas=prompt.normas, analise=analise.dados)
+                etapas.append(_etapa("gerando", t0, {"janela": prompt.janela, "modelo": metadados}))
+                query_id = _registrar_dossie(
+                    question=question, history=history, destination=destination, reasoning=reasoning,
+                    resposta=res.markdown, etapas=etapas, inicio_total=inicio_total, search_query=None,
+                    docs=prompt.docs, sources=prompt.sources, system_content=prompt.system_content,
+                    cortada=res.cortada, resposta_bruta=res.bruto, parecer=res.parecer, escopo=escopo,
+                    formato=analise.formato, perfil_acesso=perfil,
+                )
+                yield _sse("done", sources=[s.model_dump() for s in prompt.sources], logs=[], query_id=query_id,
+                           answer=res.markdown, parecer=res.parecer.model_dump() if res.parecer else None)
+                return
+
             yield _sse("status", stage="roteando")
             t0 = time.perf_counter()
-            destination, reasoning = rotear_pergunta(question, history, llm, escopo)
+            destination, reasoning = (
+                rotear_pergunta(question, history, llm, escopo, perfil_acesso=perfil)
+                if perfil is not None
+                else rotear_pergunta(question, history, llm, escopo)
+            )
             etapas.append(_etapa("roteando", t0, {"destination": destination, "historico": preparado.resumo()}))
             yield _sse("status", stage="roteado", destination=destination)
 
@@ -934,7 +1550,11 @@ def chat_stream(request: ChatRequest):
             if destination == "TABULAR":
                 yield _sse("status", stage="calculando")
                 t0 = time.perf_counter()
-                pandas_res = run_tabular_query(question, history, escopo)
+                pandas_res = (
+                    run_tabular_query(question, history, escopo, perfil_acesso=perfil)
+                    if perfil is not None
+                    else run_tabular_query(question, history, escopo)
+                )
                 etapas.append(_etapa("calculando", t0))
                 yield _sse("token", text=pandas_res["answer"])
 
@@ -942,6 +1562,7 @@ def chat_stream(request: ChatRequest):
                     question=question, history=history, destination=destination,
                     reasoning=reasoning, resposta=pandas_res["answer"],
                     etapas=etapas, inicio_total=inicio_total, escopo=escopo,
+                    perfil_acesso=perfil,
                 )
                 yield _sse("done", sources=[], logs=pandas_res["logs"], query_id=query_id,
                            answer=pandas_res["answer"], parecer=None)
@@ -955,18 +1576,34 @@ def chat_stream(request: ChatRequest):
 
             yield _sse("status", stage="buscando")
             t0 = time.perf_counter()
-            rec = _recuperar(search_query, question, destination, escopo, ref)
+            rec = (
+                _recuperar(search_query, question, destination, escopo, ref, perfil_acesso=perfil)
+                if perfil is not None
+                else _recuperar(search_query, question, destination, escopo, ref)
+            )
             etapas.append(_etapa("buscando", t0, _detalhes_busca(rec)))
+            bloqueados_rbac = list(rec.bloqueados_rbac)
+            if bloqueados_rbac and perfil is not None:
+                registrar_evento(
+                    "RBAC_ACCESS_DENIED",
+                    {"rota": "/api/chat/stream", "perfil_acesso": perfil, "documentos": bloqueados_rbac},
+                    level="SECURITY",
+                )
 
             if destination == "SEMANTIC" and rec.abstencao:
-                # REC-2: nenhum documento pertinente; abstenção sem chamar o modelo.
-                answer, parecer = parecer_de_abstencao(question)
+                if perfil is not None and bloqueados_rbac and not rec.candidatos:
+                    answer, parecer = parecer_de_bloqueio_rbac(question, perfil, bloqueados_rbac)
+                else:
+                    # REC-2: nenhum documento pertinente; abstenção sem chamar o modelo.
+                    answer, parecer = parecer_de_abstencao(question)
+                    answer = _com_aviso_rbac(answer, parecer, perfil, bloqueados_rbac)
+                answer = _com_aviso_de_falha(answer, parecer, falha_analise)
                 yield _sse("token", text=answer)
                 query_id = _registrar_dossie(
                     question=question, history=history, destination=destination,
                     reasoning=reasoning, resposta=answer, etapas=etapas,
                     inicio_total=inicio_total, search_query=search_query, parecer=parecer,
-                    escopo=escopo,
+                    escopo=escopo, perfil_acesso=perfil, bloqueados_rbac=bloqueados_rbac,
                 )
                 yield _sse("done", sources=[], logs=[], query_id=query_id,
                            answer=answer, parecer=parecer.model_dump())
@@ -976,7 +1613,11 @@ def chat_stream(request: ChatRequest):
             if destination == "HYBRID":
                 yield _sse("status", stage="calculando")
                 t0 = time.perf_counter()
-                pandas_res = run_tabular_query(question, history, escopo)
+                pandas_res = (
+                    run_tabular_query(question, history, escopo, perfil_acesso=perfil)
+                    if perfil is not None
+                    else run_tabular_query(question, history, escopo)
+                )
                 etapas.append(_etapa("calculando", t0))
                 logs = pandas_res["logs"]
                 pandas_answer = pandas_res["answer"]
@@ -1007,6 +1648,8 @@ def chat_stream(request: ChatRequest):
                 pergunta=question, vigencia=prompt.vigencia, normas=prompt.normas,
             )
             etapas.append(_etapa("gerando", t0, {"janela": prompt.janela, "modelo": metadados}))
+            res.markdown = _com_aviso_rbac(res.markdown, res.parecer, perfil, bloqueados_rbac, res.cortada)
+            res.markdown = _com_aviso_de_falha(res.markdown, res.parecer, falha_analise, res.cortada)
 
             query_id = _registrar_dossie(
                 question=question, history=history, destination=destination,
@@ -1014,6 +1657,7 @@ def chat_stream(request: ChatRequest):
                 etapas=etapas, inicio_total=inicio_total, search_query=search_query,
                 docs=prompt.docs, sources=prompt.sources, system_content=prompt.system_content,
                 cortada=res.cortada, resposta_bruta=res.bruto, parecer=res.parecer, escopo=escopo,
+                perfil_acesso=perfil, bloqueados_rbac=bloqueados_rbac,
             )
             yield _sse(
                 "done", sources=[s.model_dump() for s in prompt.sources], logs=logs, query_id=query_id,

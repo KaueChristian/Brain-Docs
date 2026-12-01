@@ -4,8 +4,8 @@ import { AlertTriangle, Check, FileDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useCurrentAudit } from "@/context/CurrentAuditContext";
+import { formatarResponsavelLaudo, obterInfoArea, usePreferencias } from "@/context/preferenciasContext";
 import { Pontos } from "@/features/home/TrilhaAuditoria";
-import { useUsuario } from "@/hooks/useUsuario";
 import { fileService } from "@/services/fileService";
 import { PapelLaudo } from "./PapelLaudo";
 import { nomeArquivoLaudo, numeroConsulta, useRegistro } from "./registro";
@@ -38,7 +38,10 @@ export const LaudoDialog = ({
 const ConteudoLaudo = ({ queryId }: { queryId: string }) => {
   const { estado } = useRegistro(queryId, { fresco: true });
   const { currentAudit } = useCurrentAudit();
-  const responsavel = useUsuario();
+  const { perfilAuditor } = usePreferencias();
+  const responsavel = formatarResponsavelLaudo(perfilAuditor);
+  const areaAtuacao =
+    perfilAuditor.areaAtuacao !== "geral" ? obterInfoArea(perfilAuditor.areaAtuacao).rotulo : undefined;
   const [imprimindo, setImprimindo] = useState(false);
   const [salvoEm, setSalvoEm] = useState<string>();
   const [erroPdf, setErroPdf] = useState<string>();
@@ -73,7 +76,12 @@ const ConteudoLaudo = ({ queryId }: { queryId: string }) => {
     <>
       <div className="min-h-0 flex-1 overflow-y-auto bg-background p-10">
         {dossie ? (
-          <PapelLaudo dossie={dossie} auditoria={auditoria} responsavel={responsavel} />
+          <PapelLaudo
+            dossie={dossie}
+            auditoria={auditoria}
+            responsavel={responsavel}
+            areaAtuacao={areaAtuacao}
+          />
         ) : estado.tipo === "carregando" ? (
           <p className="flex items-center justify-center gap-3 py-24">
             <Pontos />
@@ -133,7 +141,13 @@ const ConteudoLaudo = ({ queryId }: { queryId: string }) => {
         dossie &&
         createPortal(
           <div className="laudo-impressao tema-claro">
-            <PapelLaudo dossie={dossie} auditoria={auditoria} responsavel={responsavel} impressao />
+            <PapelLaudo
+              dossie={dossie}
+              auditoria={auditoria}
+              responsavel={responsavel}
+              areaAtuacao={areaAtuacao}
+              impressao
+            />
           </div>,
           document.body,
         )}

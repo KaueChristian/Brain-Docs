@@ -509,8 +509,8 @@ def test_dossie_anterior_a_etapa_3_continua_conferindo():
     qid = salvar_dossie(_dossie())
     arq = pathlib.Path(settings.AUDIT_LOG_DIR) / f"{qid}.json"
     dados = json.loads(arq.read_text(encoding="utf-8"))
-    # `escopo` (REC-9) também é posterior: um dossiê da época não o tinha.
-    for campo in ("resposta_bruta", "parecer_estruturado", "escopo"):
+    # `escopo` (REC-9) e `perfil_acesso` (Etapa 7) também são posteriores: um dossiê da época não os tinha.
+    for campo in ("resposta_bruta", "parecer_estruturado", "escopo", "perfil_acesso"):
         dados.pop(campo)
     dados["parametros"].pop("formato_saida")
     # o JSON e o selo como a versão anterior gravava: o selo era o SHA-256 de
@@ -537,6 +537,7 @@ def test_dossie_anterior_ao_escopo_por_auditoria_continua_conferindo():
     arq = pathlib.Path(settings.AUDIT_LOG_DIR) / f"{qid}.json"
     dados = json.loads(arq.read_text(encoding="utf-8"))
     dados.pop("escopo")
+    dados.pop("perfil_acesso")
     corpo = {k: v for k, v in dados.items() if k != "dossie_sha256"}
     dados["dossie_sha256"] = _calcular_sha256(
         json.dumps(corpo, sort_keys=True, ensure_ascii=False, separators=(",", ":")))

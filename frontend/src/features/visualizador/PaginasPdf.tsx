@@ -3,11 +3,12 @@ import { Document, Page, pdfjs } from "react-pdf";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import workerPdfjs from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import "react-pdf/dist/Page/TextLayer.css";
-import { FileX2, TriangleAlert } from "lucide-react";
+import { FileX2, ShieldAlert, TriangleAlert } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
+import { usePerfilAcesso } from "@/context/perfilAcessoContext";
 import { Pontos } from "@/features/home/TrilhaAuditoria";
-import { API_BASE_URL, apiService } from "@/services/apiService";
+import { apiService } from "@/services/apiService";
 import { MarcasDaPagina, type FaixasDaPagina } from "./MarcasPagina";
 import { faixasPorPagina, inicioDaMarcacao, type Marcacao } from "./marcacoes";
 
@@ -55,10 +56,11 @@ interface PaginaNaTela extends Dimensao {
   topo: number;
 }
 
-type Falha = { tipo: "ausente" } | { tipo: "protegido" } | { tipo: "erro"; detalhe: string };
+type Falha = { tipo: "ausente" } | { tipo: "protegido" } | { tipo: "acesso_negado" } | { tipo: "erro"; detalhe: string };
 
 const classificar = (erro: Error): Falha => {
   const { status, missing } = erro as { status?: number; missing?: boolean };
+  if (status === 403) return { tipo: "acesso_negado" };
   if (missing || status === 404) return { tipo: "ausente" };
   return { tipo: "erro", detalhe: erro.message };
 };
@@ -117,8 +119,13 @@ export const PaginasPdf = ({
   /** A página que está à vista e o total, para o cabeçalho do leitor. */
   onPaginas: (atual: number, total: number) => void;
 }) => {
+  const { perfil } = usePerfilAcesso();
   const [dimensoes, setDimensoes] = useState<Dimensao[]>();
-  const [falha, setFalha] = useState<Falha>();
+  const [falhaEstado, setFalhaEstado] = useState<{ perfil: string; erro: Falha }>();
+  const falha = falhaEstado?.perfil === perfil ? falhaEstado.erro : undefined;
+  const setFalha = useCallback((erro: Falha | undefined) => {
+    setFalhaEstado(erro ? { perfil, erro } : undefined);
+  }, [perfil]);
   const [tentativa, setTentativa] = useState(0);
   const [painel, setPainel] = useState({ largura: 0, altura: 0 });
   // Páginas a desenhar: a vista e uma tela de folga para cada lado.
@@ -185,7 +192,7 @@ export const PaginasPdf = ({
     } catch (erro) {
       if (documentoRef.current === pdf) setFalha({ tipo: "erro", detalhe: (erro as Error).message });
     }
-  }, []);
+  }, [setFalha]);
 
   const larguraPainel = painel.largura;
   const layout = useMemo(() => {
@@ -341,8 +348,8 @@ export const PaginasPdf = ({
       className="relative h-full overflow-auto outline-none [scrollbar-gutter:stable]"
     >
       <Document
-        key={tentativa}
-        file={apiService.urlDoDocumento(arquivo)}
+        key={`${tentativa}-${perfil}`}
+        file={apiService.urlDoDocumento(arquivo, perfil)}
         options={OPCOES_PDFJS}
         suspense={false}
         onLoadSuccess={aoCarregar}
@@ -464,9 +471,14 @@ const TEXTO_DA_FALHA: Record<Falha["tipo"], { titulo: string; explicacao: string
     titulo: "Documento protegido por senha",
     explicacao: "O leitor não abre PDF com senha. Importe uma cópia sem proteção para conferir as citações.",
   },
+  acesso_negado: {
+    titulo: "Acesso restrito pelo perfil atual",
+    explicacao:
+      "O nível de sigilo deste documento está acima do seu perfil de acesso atual. Altere o perfil em Privacidade e acesso para visualizá-lo.",
+  },
   erro: {
     titulo: "Não foi possível abrir o documento",
-    explicacao: `Confira se o backend está no ar em ${API_BASE_URL} e tente de novo.`,
+    explicacao: "O sistema ainda pode estar inicializando ou temporariamente indisponível. Aguarde alguns instantes e tente novamente.",
   },
 };
 
@@ -480,23 +492,32 @@ const LeitorIndisponivel = ({
   onTentarDeNovo: () => void;
 }) => {
   const { titulo, explicacao } = TEXTO_DA_FALHA[falha.tipo];
-  const Icone = falha.tipo === "erro" ? TriangleAlert : FileX2;
+  const Icone =
+    falha.tipo === "erro" ? TriangleAlert : falha.tipo === "acesso_negado" ? ShieldAlert : FileX2;
 
   return (
     <div role="alert" className="flex h-full flex-col items-center justify-center gap-3 px-8 text-center animate-surgir">
-      <Icone aria-hidden className={cn("size-6", falha.tipo === "erro" ? "text-destructive" : "text-muted-foreground")} strokeWidth={1.5} />
+      <Icone
+        aria-hidden
+        className={cn(
+          "size-6",
+          falha.tipo === "erro"
+            ? "text-destructive"
+            : falha.tipo === "acesso_negado"
+              ? "text-achado"
+              : "text-muted-foreground",
+        )}
+        strokeWidth={1.5}
+      />
       <p className="font-heading text-[23px] leading-tight font-medium">{titulo}</p>
       <p className="max-w-[46ch] text-[14.5px] leading-normal text-muted-foreground">{explicacao}</p>
       <p className="max-w-full truncate font-mono text-[11.5px] text-muted-foreground" title={arquivo}>
         {arquivo}
       </p>
       {falha.tipo === "erro" && (
-        <>
-          <p className="max-w-[60ch] font-mono text-[11px] leading-snug break-words text-muted-foreground/80">{falha.detalhe}</p>
-          <Button variant="outline" size="sm" onClick={onTentarDeNovo} className="mt-1">
-            Tentar de novo
-          </Button>
-        </>
+        <Button variant="outline" size="sm" onClick={onTentarDeNovo} className="mt-1">
+          Tentar novamente
+        </Button>
       )}
     </div>
   );

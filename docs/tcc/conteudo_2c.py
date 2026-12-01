@@ -194,19 +194,99 @@ def parte_resultados(L):
         "correção, ou com o cache de RAM ligado, podem não se reproduzir; e, enquanto o Ollama for iniciado à mão, o "
         "código não consegue garantir a configuração do cache.")
 
+    L.h3("Vigência das normas e normas fora do acervo", "res_vig")
+    L.p("As duas funções foram validadas em um corpus sintético de resultado conhecido: a Resolução CFC nº 1.203/2009, "
+        "revogada em 15 de março de 2020 pela 1.599/2020 (em vigor desde 1º de abril), o contrato com vigência até "
+        "31 de dezembro de 2025 e o edital, em um acervo isolado, com o Ollama e o qwen2.5:7b reais. A primeira rodada "
+        "ao vivo passou em 4 de 7 cenários e trouxe três achados que a suíte não via: o desvio saía sem o trecho, "
+        "porque o PDF quebra a frase da revogação no meio; uma pergunta sobre norma inexistente ganhava um desvio de "
+        "vigência sobre uma resolução que só entrou no contexto por acaso; e o modelo respondia que a resolução "
+        "“exigia” algo depois de ler o alerta de que ela estava revogada. Depois das correções, os 7 cenários "
+        "passaram na estrutura (desvio, trecho conferido e destaque no PDF), e a reexecução deu determinismo estrito. "
+        "A norma citada fora do acervo teve 7 de 7 cenários em outra rodada, e um defeito de localização: o destaque "
+        "caía na primeira ocorrência da lei, no cabeçalho do contrato, e não na cláusula da garantia em que o parecer "
+        "se apoiava; passou a ser localizado dentro do fundamento.")
+    L.p("Uma ressalva ficou sem solução por código: em um cenário, a conclusão em prosa do modelo continuou aplicando a "
+        "norma revogada, sem falar da revogação, mesmo com o alerta no //prompt// e o aviso colado ao documento. O que "
+        "garante o registro é o código (o desvio do sistema, a ressalva sob a conclusão e a marcação no PDF), e só um "
+        "modelo maior ou a reescrita da conclusão pelo sistema, que o projeto não faz, reduziriam o risco.")
+
+    L.h3("Análises sobre o acervo inteiro", "res_analises")
+    L.p("As análises foram validadas com um corpus ampliado para ter resultado conhecido: um documento-modelo "
+        "prescritivo de relatório (8 exigências e 6 seções), um relatório com 3 lacunas plantadas (independência, "
+        "principais assuntos de auditoria e registro no CRC), com uma seção a menos e uma a mais, e uma planilha de "
+        "pagamentos do contrato 045/2024 com 5 divergências plantadas e uma linha de outro contrato. A validação rodou "
+        "em um acervo isolado, com as pastas de dados em um diretório temporário (o roteiro se recusa a rodar sobre o "
+        "//data// do repositório), com o Ollama e o qwen2.5:7b reais e pelo mesmo gerador de eventos que a tela consome. "
+        "A {t:anares} reúne os resultados.")
+    L.tabela("anares", "Resultados da validação das análises sobre o acervo inteiro (diferenciais 1, 4 e 5)",
+             ["Cenário", "Resultado observado"],
+             [
+                 ["Regressão automatizada", "387 testes aprovados (eram 310): 77 novos, nos módulos de completude, exigências e reconciliação"],
+                 ["Mutação deliberada", "21 de 21 mutações pegas pelos testes; duas escaparam na primeira rodada e os testes foram reforçados (uma pareava seções pela semelhança do restante do título)"],
+                 ["Remontagem das páginas", "17 de 17 páginas do corpus idênticas ao texto extraído do PDF, inclusive um edital guardado em 4 pais sobrepostos"],
+                 ["Varredura completa", "20 ocorrências, dos artigos 6º a 25º do edital, todas destacáveis (a busca comum devolve no máximo 10); a Lei 14.133/2021 achada em 5 dispositivos de 2 documentos, inclusive na forma “Lei nº 14.133, de 1º de abril de 2021”"],
+                 ["Planilha contra documento", "7 de 8 linhas conferidas (a de outro contrato fica de fora); as 5 divergências plantadas nas linhas certas; 5 desvios do sistema, 4 com a cláusula destacável; nenhum desvio repetido pelo modelo"],
+                 ["Limite dado na pergunta", "o limite de R$ 42.000,00 informado na pergunta pega somente a linha 4"],
+                 ["Documento contra documento-modelo", "5 pares de seções; a seção 3 ausente e a seção 5 adicional apontadas"],
+                 ["Exigências não evidenciadas", "as 8 exigências levantadas; julgamento do modelo 8 de 8 contra o gabarito; toda “evidenciada” com trecho localizado no relatório; as 3 não evidenciadas destacáveis no documento de referência"],
+                 ["Pergunta que não é análise", "uma pergunta comum não vira análise e segue o pipeline de sempre"],
+                 ["Reexecução", "determinismo estrito (similaridade 1,0) nas três análises reexecutadas"],
+                 ["Leitor de PDF", "26 marcações nos 4 pareceres, todas com destaque e com atalho na linha certa; a duplicidade, que só existe na planilha, fica fora do PDF, como deve"],
+             ], [4.4, 11.6], alinhar=["l", "l"], fonte=FONTE_PC,
+             nota="18 a 62 s por consulta, com a memória da GPU parcialmente ocupada.")
+    L.p("A primeira rodada ao vivo, interrompida a pedido do autor ao fim, deu a estrutura certa em 6 de 6 consultas e "
+        "três achados que a suíte não via: o modelo repetia como “não conformidade” o que o sistema já registrava (as "
+        "regras divergentes com o trecho da cláusula, as exigências sem trecho, a seção ausente e a adicional), e a "
+        "conclusão de uma avaliação contava “quatro das oito” exigências com uma quinta evidenciada na própria "
+        "avaliação. A correção foi a deduplicação contra os achados do sistema e a contagem conferida, colada à "
+        "conclusão; reprocessadas offline as saídas reais já gravadas, os desvios repetidos saíram e ficaram só os do "
+        "sistema.")
+    L.p("Dois pontos continuam como limite medido. O primeiro é que a conclusão em prosa do modelo repetiu, nas duas "
+        "rodadas e com temperatura zero, o mesmo texto: na planilha omitiu a duplicidade da nota fiscal, e nas "
+        "exigências contou “quatro das oito”. A estrutura é do código e está certa, a prosa do modelo pode divergir "
+        "dela, e é por isso que a contagem apurada fica logo sob a conclusão. O segundo é o alcance da validação: "
+        "nada foi medido no acervo real do autor nem em documentos reais longos ou escaneados, e as consultas de "
+        "resultado conhecido são poucas, longe do gabarito de 13 perguntas das etapas anteriores.")
+
+    L.h3("Governança de dados e escala", "res_gov")
+    L.p("A Etapa 7 foi validada com o roteiro //validar_etapa7//, em um diretório temporário com todas as pastas de dados "
+        "redirecionadas (o //data// do repositório não foi tocado), com o servidor e o Ollama reais, e depois no "
+        "aplicativo empacotado, dirigido por script. A {t:govres} resume os resultados.")
+    L.tabela("govres", "Resultados da validação da governança de dados e da escala (Etapa 7)",
+             ["Cenário", "Resultado observado"],
+             [
+                 ["Regressão automatizada", "421 testes aprovados (eram 387): 34 novos, em pseudonimização, acesso por perfil e escala e higiene"],
+                 ["Dossiês anteriores", "16 de 16 dossiês de 9 a 18/11 seguem íntegros depois da mudança do formato"],
+                 ["Mutação deliberada", "9 de 9 mutações pegas (entre elas, o CPF formatado, a política de documento sem classificação, o bloqueio 403 no leitor, a eliminação dos dossiês e a conferência do //hash// do log)"],
+                 ["Pseudonimização ao vivo", "documento confidencial sintético classificado automaticamente; 5 entidades únicas e 7 ocorrências mascaradas; nenhum dado pessoal cru nos pais, nas coordenadas nem no log; o CPF sem pontuação da página 2 reaproveitou o pseudônimo; o modelo respondeu corretamente os valores e citou os marcadores, com 2 de 2 citações localizadas; reexecução com determinismo estrito"],
+                 ["Acesso por perfil", "leitor e auditor júnior recebem 403 ao abrir o PDF confidencial e o auditor sênior recebe 200; no //chat//, o leitor é bloqueado sem vazar fonte; reclassificar para público libera o leitor sem reindexar, e reverter volta ao 403"],
+                 ["Eliminação sob demanda", "3 fatias, 1 pai, 1 arquivo original e 2 dossiês removidos; zero resíduo conferido; certificado com SHA-256 emitido; documento vizinho intacto; documento eliminado devolve 404 e nenhuma fonte"],
+                 ["Log encadeado", "21 eventos, cadeia íntegra, os 6 tipos de evento presentes e nenhum dado pessoal cru; a adulteração da linha 2 de uma cópia foi detectada de imediato"],
+                 ["Escala (índice em memória)", "com 500 pais em 25 arquivos de 20 páginas, listar os arquivos caiu de 31,98 ms para 0,0174 ms (1.836 vezes) e buscar por página, de 32,22 ms para 0,0835 ms (386 vezes)"],
+                 ["Órfãos e higiene", "pai órfão ignorado pela busca lexical e removido pela reconciliação; TXT com quebra de página reconhecido em 3 páginas e pergunta sobre a página 2 respondida; nome de arquivo com “../../” contido na pasta de dados"],
+                 ["Tela", "painel de governança com as 3 abas; troca de perfil persistida; o PDF confidencial exibe “Acesso restrito pelo perfil atual”; nenhum erro no console"],
+             ], [4.4, 11.6], alinhar=["l", "l"], fonte=FONTE_PC,
+             nota="o índice real do autor não foi modificado nem reindexado.")
+    L.p("Dois limites desta validação merecem registro. O índice real do autor não foi tocado, e os documentos "
+        "anteriores à Etapa 7, sem classificação de sigilo, passam a exigir a classificação por um administrador para "
+        "serem vistos pelos perfis abaixo dele. E os números de escala vêm de um índice sintético de 500 pais, não de "
+        "um acervo real.")
+
     L.h3("Testes automatizados", "testes")
-    L.p("A suíte //pytest// cresceu junto com o sistema ({g:tes}) e chegou a 209 testes aprovados ao fim de 11 de "
-        "novembro de 2026, em 18 arquivos de teste. As duas falhas “conhecidas” que existiam desde antes eram de testes "
+    L.p("A suíte //pytest// cresceu junto com o sistema ({g:tes}) e chegou a 427 testes aprovados ao fim de 22 de "
+        "novembro de 2026, em 27 arquivos de teste. As duas falhas “conhecidas” que existiam desde antes eram de testes "
         "cujo //mock// não interceptava mais o caminho de código real; foram corrigidas na Etapa 3, e a suíte deixou de ter "
-        "falhas esperadas: qualquer falha passou a ser regressão. Em termos de tamanho, o repositório tem cerca de 15 "
-        "mil linhas de código (7,5 mil em TypeScript e 7,2 mil em Python, incluindo testes), segundo contagem com a "
+        "falhas esperadas: qualquer falha passou a ser regressão. Em termos de tamanho, o repositório tem cerca de 26 "
+        "mil linhas de código (10,1 mil em TypeScript e 16,0 mil em Python, incluindo testes), segundo contagem com a "
         "ferramenta //cloc//.")
     L.diagrama("tes", "Evolução da suíte de testes automatizados ao longo das etapas", G.H_GTES, G.g_testes, tipo="g",
                fonte=FONTE_PC)
     L.p("Os números da suíte, porém, não bastam, e o projeto os trata assim: a suíte passou igual antes e depois da "
         "migração de runtime e não detectou os defeitos mais sérios da seção seguinte. O que dá confiança nos testes "
         "novos é a mutação deliberada, que se mostrou eficaz: 9 de 9 mutações da Etapa 3 foram pegas, 6 de 6 na "
-        "Etapa 4 e 11 de 12 no REC-9; a que escapou é equivalente (tirar o filtro feito depois da busca densa não muda nada "
+        "Etapa 4, 11 de 12 no REC-9, 10 de 10 na vigência temporal, 7 de 7 na norma citada fora do acervo, 21 de 21 "
+        "nas análises do acervo inteiro e 9 de 9 na Etapa 7; a que escapou no REC-9 é equivalente (tirar o filtro feito depois da busca densa não muda nada "
         "enquanto o filtro na consulta ao ChromaDB estiver lá, é uma redundância de segurança).")
 
 
@@ -225,6 +305,9 @@ def parte_defeitos(L):
                  ["Contexto truncado em silêncio", "10 pais somavam 14.487 tokens e a janela era de 8.192; o contrato pedido foi cortado e o modelo disse que ele não existia, com o contrato listado como fonte", "janela de 16.384 tokens; orçamento contado por consulta; só o que entrou é citado"],
                  ["Cache do Ollama quebrando o determinismo", "mesma entrada, temperatura zero, redação diferente", "isolar_sintese() e cache de prompts em RAM desligado"],
                  ["Gravação truncando o próprio arquivo", "ao reprocessar um arquivo que já estava na pasta de dados, o destino era aberto para escrita antes de ler a origem; três PDFs do acervo foram destruídos", "gravação por arquivo temporário e troca atômica; nome sanitizado"],
+                 ["Modelo repetindo ou contando diferente do sistema", "nas análises do acervo inteiro, o modelo repetia como não conformidade o que o sistema já registrava, e a conclusão de uma avaliação contava “quatro das oito” exigências com uma quinta evidenciada na própria avaliação", "deduplicação contra os achados do sistema; contagem e lista apuradas pelo código coladas sob a conclusão; a prosa do modelo não é reescrita"],
+                 ["Pseudônimo lido como lacuna", "com o CPF mascarado, o modelo de 7 bilhões de parâmetros tratou o marcador como dado omitido pelo documento, e não como pseudônimo", "nota no //prompt//, incluída só quando há pseudônimo no contexto; depois dela, o modelo citou os marcadores literalmente"],
+                 ["Estado da tela perdido entre dois cliques", "no painel de configurações, dois controles alterados no mesmo ciclo de renderização perdiam a primeira alteração, porque o estado era copiado em vez de atualizado por função", "atualização funcional do estado"],
                  ["Tela de erro no registro de consultas", "com o painel aberto, uma consulta nova lia um campo ainda indefinido e derrubava o aplicativo", "estado de carregamento até a releitura"],
              ], [3.6, 7.2, 5.2], fonte=FONTE_PC)
     L.p("Há quatro lições transversais. A primeira é que um LLM não deve ser o único guardião de uma regra crítica: "
@@ -241,14 +324,16 @@ def parte_limites(L):
     L.h2("Limitações e ameaças à validade", "limites")
     L.p("Os resultados devem ser lidos com as limitações a seguir, todas registradas no próprio projeto.")
     L.alineas([
-        "o corpus é sintético e pequeno: quatro documentos de referência e um gabarito de 13 perguntas; como as três repetições de cada pergunta saem idênticas (o sistema é determinístico), a amostra efetiva é de 13 perguntas, o que torna os resultados indicativos e não estatisticamente conclusivos",
+        "o corpus é sintético e pequeno: quatro documentos de referência e um gabarito de 13 perguntas, acrescidos, para as análises do acervo inteiro, de um documento-modelo, um relatório e uma planilha com falhas plantadas; como as três repetições de cada pergunta saem idênticas (o sistema é determinístico), a amostra efetiva é de 13 perguntas, o que torna os resultados indicativos e não estatisticamente conclusivos",
         "o gabarito foi elaborado pelos próprios autores, e o corretor automático por padrões pode tolerar erros que a leitura humana pega; por isso as respostas foram lidas além do corretor",
         "todas as medições vieram de uma única máquina, com a GPU sob influência de outros programas; os tempos, em particular, não generalizam",
-        "o desenvolvimento foi apoiado por agentes de IA e conduzido pelos mesmos autores que avaliaram o resultado; não houve avaliação independente nem estudo com auditores reais, de modo que a utilidade percebida não foi medida",
+        "o planejamento e o desenvolvimento foram apoiados por agentes de IA (seção {s:uso_ia}) e conduzidos pelos mesmos autores que avaliaram o resultado; não houve avaliação independente nem estudo com auditores reais, de modo que a utilidade percebida não foi medida",
         "a conferência das citações pega citação inventada e página errada, mas não uma conclusão errada apoiada em um trecho verdadeiro; o modelo de 7 bilhões de parâmetros ainda produz desvios espúrios (3 de 39 respostas)",
         "o selo do dossiê detecta edição acidental ou ingênua, mas não quem edita e recalcula o //hash//; o determinismo da reexecução depende da configuração do Ollama, que o aplicativo ainda não gerencia",
-        "dois dos cinco diferenciais (completude e reconciliação em lote) não foram implementados, e o ceticismo ativo está parcial; no versionamento temporal, a data da transação só entra pela pergunta ou pelo campo da API (a tela não tem campo de data), e a conclusão em prosa do modelo pode ainda aplicar a norma revogada (o desvio do sistema registra a revogação de qualquer forma); os controles de privacidade da LGPD além da execução local (mascaramento, exclusão) também não",
-        "o aplicativo não tem instalador; a interface não define política de segurança de conteúdo; excluir uma auditoria não remove do índice os documentos que só ela usava (o recorte por auditoria impede que eles contaminem outras auditorias, mas continuam ocupando espaço)",
+        "nas análises do acervo inteiro, a varredura é léxica por radical e não acha o sinônimo que a pergunta não traz (“caução” não acha “garantia”); o julgamento “evidenciada” ou “não evidenciada” é do modelo de 7 bilhões de parâmetros, e o código garante que “evidenciada” tem trecho, mas não que um “não evidenciada” esteja certo; as regras da reconciliação vêm de um catálogo fechado; a conclusão em prosa pode divergir da estrutura apurada pelo código; e a validação foi feita em sete consultas de resultado conhecido, em corpus sintético",
+        "no versionamento temporal, a data da transação entra pela pergunta, pelo campo da API ou pela data padrão das configurações, e uma pergunta de acompanhamento sem data não herda a anterior; a conclusão em prosa do modelo pode ainda aplicar a norma revogada (o desvio do sistema registra a revogação de qualquer forma)",
+        "na governança de dados, o perfil de acesso é escolhido na própria máquina e segrega a visualização, mas não substitui a autenticação em ambiente multiusuário; a pseudonimização é por regras e deixa passar um nome próprio solto, sem qualificação civil nem CPF ou RG por perto; o PDF original continua no disco, protegido pelo controle de acesso e apagado pela eliminação sob demanda; e a cadeia SHA-256 do log, como o selo dos dossiês, não impede quem reescreve o arquivo inteiro recalculando os //hashes//",
+        "o aplicativo não tem instalador; a interface não define política de segurança de conteúdo; excluir uma auditoria não remove do índice os documentos que só ela usava (o recorte por auditoria impede que eles contaminem outras auditorias; continuam ocupando espaço até que o auditor os elimine sob demanda)",
     ])
     L.p("Como ameaça à validade interna, a validação ao vivo pode ser afetada pelo estado do Ollama e da GPU no dia, "
         "como ocorreu em novembro; o projeto respondeu medindo o estado da GPU antes dos tempos e rodando menos "

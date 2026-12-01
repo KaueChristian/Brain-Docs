@@ -77,8 +77,10 @@ def _carimbo(pasta: str) -> Tuple[int, int]:
 
 def _montar_registro(docstore) -> Dict[str, ArquivoDoAcervo]:
     primeiros: Dict[str, Any] = {}
-    for chave in list(docstore.yield_keys()):
-        doc = docstore.mget([chave])[0]
+    itens = docstore.todos_itens() if hasattr(docstore, "todos_itens") else [
+        (chave, docstore.mget([chave])[0]) for chave in list(docstore.yield_keys())
+    ]
+    for _, doc in itens:
         meta = (doc.metadata if doc else None) or {}
         nome = meta.get("nome_arquivo")
         if not nome:
@@ -105,9 +107,16 @@ def _montar_registro(docstore) -> Dict[str, ArquivoDoAcervo]:
     return registro
 
 
+def _carimbo_docstore(docstore):
+    """REC-5: usa `docstore.versao` em O(1) em vez de `os.scandir` O(n) a cada consulta."""
+    if hasattr(docstore, "versao"):
+        return ("v", id(docstore), docstore.versao)
+    return _carimbo(docstore.path)
+
+
 def _registro() -> Dict[str, ArquivoDoAcervo]:
     docstore = _docstore()
-    carimbo = _carimbo(docstore.path)
+    carimbo = _carimbo_docstore(docstore)
     if _cache["carimbo"] != carimbo:
         _cache["registro"] = _montar_registro(docstore)
         _cache["carimbo"] = carimbo
@@ -126,6 +135,36 @@ def _meta_do_documento(doc) -> Dict[str, Any]:
 def _texto_do_documento(doc) -> str:
     texto = getattr(doc, "page_content", "")
     return texto if isinstance(texto, str) else ""
+
+
+def pais_do_arquivo(nome: str) -> List[Any]:
+    """
+    Documentos-pai de um arquivo no docstore, ordenados pela página inicial.
+
+    Usado como fallback para localizar a cláusula de vigência/revogação em
+    documentos longos (multi-pai) quando o trecho que evidencia a vigência
+    (ex.: Cláusula Terceira, pág. 4) está em um documento-pai diferente do
+    trecho recuperado pela pergunta (ex.: Cláusula Oitava, pág. 6).
+    """
+    try:
+        docstore = _docstore()
+        itens = docstore.todos_itens() if hasattr(docstore, "todos_itens") else [
+            (chave, docstore.mget([chave])[0]) for chave in list(docstore.yield_keys())
+        ]
+    except Exception:
+        return []
+    achados = []
+    for _, doc in itens:
+        meta = _meta_do_documento(doc)
+        if meta.get("nome_arquivo") != nome:
+            continue
+        try:
+            pag = int(meta.get("pagina_inicial") or meta.get("pagina") or 10 ** 9)
+        except (TypeError, ValueError):
+            pag = 10 ** 9
+        achados.append((pag, doc))
+    achados.sort(key=lambda par: par[0])
+    return [doc for _, doc in achados]
 
 
 def avaliar_documentos(
@@ -171,7 +210,15 @@ def avaliar_documentos(
         item = avaliar_documento(nome, meta, ref, sucessora=sucessora, antecessora=antecessora)
         item.identidade = list(info.identidade) if info and info.identidade else None
         if item.achado:
-            item.trecho = trecho_da_vigencia("\n".join(textos[nome]), item)
+            trecho = trecho_da_vigencia("\n".join(textos[nome]), item)
+            if not trecho:
+                # Documento longo (multi-pai): a cláusula de vigência pode estar em
+                # outro documento-pai do mesmo arquivo que não entrou na busca da pergunta.
+                for pai in pais_do_arquivo(nome):
+                    trecho = trecho_da_vigencia(_texto_do_documento(pai), item)
+                    if trecho:
+                        break
+            item.trecho = trecho
         itens.append(item)
 
     return ContextoVigencia(

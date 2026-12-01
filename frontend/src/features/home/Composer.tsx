@@ -64,7 +64,7 @@ export const Composer = ({
             value={value}
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Digite sua consulta para a base vetorial..."
+            placeholder="Digite sua pergunta sobre os documentos..."
             className="max-h-[200px] min-h-[54px] min-w-0 flex-1 resize-none rounded-lg bg-card px-5 py-[13px] text-base leading-[1.6] shadow-none placeholder:text-muted-foreground/80 focus-visible:border-primary/60 focus-visible:ring-primary/15 md:text-base"
           />
 

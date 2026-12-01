@@ -30,6 +30,54 @@ class ChatRequest(BaseModel):
     # mantido para clientes antigos e para as ferramentas de medição; lista vazia
     # = a auditoria não tem documento, e o sistema se abstém sem buscar.
     documentos: Optional[List[str]] = None
+    # Diferenciais #4 e #5: o papel que o auditor escolheu para um documento da
+    # auditoria ("referencia" = a regra; "examinado" = o que se confere). O que
+    # não vier aqui tem o papel padrão (`data_processing/papeis.py`).
+    papeis: Optional[Dict[str, Literal["referencia", "examinado"]]] = None
+    # GOV-4 (Etapa 7): perfil RBAC ativo na consulta. None = sem restrição extra
+    # (mantém compatibilidade com clientes legados e ferramentas de medição).
+    perfil_acesso: Optional[Literal["leitor", "auditor_junior", "auditor_senior", "administrador"]] = None
+
+
+class ClassificacaoDocumentoRequest(BaseModel):
+    filename: str
+    nivel_acesso: Literal["publico", "interno", "confidencial", "restrito"]
+
+
+class ErasureRequest(BaseModel):
+    filenames: Optional[List[str]] = None
+    doc_ids: Optional[List[str]] = None
+    motivo: str = ""
+    incluir_dossies: bool = True
+
+
+class AnonimizacaoPreviewRequest(BaseModel):
+    texto: str
+
+
+class RuntimeSettingsUpdateRequest(BaseModel):
+    llm_model: Optional[str] = None
+    num_ctx: Optional[int] = None
+    num_predict: Optional[int] = None
+    relevance_min_score: Optional[float] = None
+    lgpd_anonymization_enabled: Optional[bool] = None
+    rbac_default_level: Optional[Literal["publico", "interno", "confidencial", "restrito"]] = None
+    ocr_deskew: Optional[bool] = None
+    ocr_denoise: Optional[bool] = None
+    ocr_binarize: Optional[bool] = None
+    area_atuacao: Optional[
+        Literal[
+            "geral",
+            "contabil_financeira",
+            "licitacoes_contratos",
+            "compliance_lgpd",
+            "juridico_regulatorio",
+            "controladoria_interna",
+        ]
+    ] = None
+    estilo_parecer: Optional[Literal["padrao", "executivo", "detalhado"]] = None
+    foco_profissional: Optional[str] = None
+    instrucoes_adicionais: Optional[str] = None
 
 class SourceItem(BaseModel):
     content: str

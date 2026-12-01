@@ -64,6 +64,8 @@ export interface StageInfo {
   destination?: string;
   /** Em `gerando`: quantos trechos entraram no contexto do modelo. */
   fontes?: number;
+  /** Em `analisando` (diferenciais #1, #4 e #5): a análise do acervo que a pergunta pediu. */
+  analise?: TipoAnalise;
 }
 
 export interface SourceItem {
@@ -114,11 +116,22 @@ export interface EvidenciaVerificada {
 
 export interface DesvioVerificado {
   /**
-   * Só o sistema emite os dois últimos: `NORMA_FORA_DE_VIGENCIA` (diferencial #2 — revogada, vencida ou ainda não
-   * vigente na data de referência) e `NORMA_CITADA_AUSENTE` (diferencial #5 — o fundamento remete a uma norma que a
-   * auditoria não tem).
+   * Só o sistema emite os seis últimos: `NORMA_FORA_DE_VIGENCIA` (diferencial #2 — revogada, vencida ou ainda não
+   * vigente na data de referência), `NORMA_CITADA_AUSENTE` (diferencial #5 — o fundamento remete a uma norma que a
+   * auditoria não tem), `EXIGENCIA_NAO_EVIDENCIADA` (diferencial #5 — a referência exige e o examinado não mostra),
+   * `DIVERGENCIA_RECONCILIACAO` (diferencial #4 — a regra do documento aplicada às linhas da planilha) e
+   * `SECAO_AUSENTE`/`SECAO_DIVERGENTE` (diferencial #4 — o documento contra o documento-modelo).
    */
-  tipo: "NAO_CONFORMIDADE" | "LACUNA" | "CITACAO_INEXISTENTE" | "NORMA_FORA_DE_VIGENCIA" | "NORMA_CITADA_AUSENTE";
+  tipo:
+    | "NAO_CONFORMIDADE"
+    | "LACUNA"
+    | "CITACAO_INEXISTENTE"
+    | "NORMA_FORA_DE_VIGENCIA"
+    | "NORMA_CITADA_AUSENTE"
+    | "EXIGENCIA_NAO_EVIDENCIADA"
+    | "DIVERGENCIA_RECONCILIACAO"
+    | "SECAO_AUSENTE"
+    | "SECAO_DIVERGENTE";
   descricao: string;
   arquivo?: string | null;
   pagina?: number | null;
@@ -143,7 +156,94 @@ export interface ParecerEstruturado {
   referencias_nao_evidenciadas: string[];
   /** Diferencial #2: a data de referência e a situação de cada documento do contexto. `null` fora da verificação. */
   vigencia?: VigenciaDoParecer | null;
+  /** Diferenciais #1, #4 e #5: a análise do acervo que a pergunta pediu (`ai_engine/analises.py`). `null` na consulta comum. */
+  analise?: AnaliseDoParecer | null;
   origem: "modelo" | "sistema";
+}
+
+export type TipoAnalise = "completude" | "exigencias" | "reconciliacao" | "comparacao";
+
+/** Uma ocorrência da varredura completa (diferencial #1), com a conferência do trecho no documento. */
+export interface OcorrenciaVarredura {
+  arquivo: string;
+  pagina?: number | null;
+  paginas: number[];
+  rotulo: string;
+  trecho: string;
+  termos: string[];
+  /** Coube na janela do modelo (a lista é completa mesmo quando a janela não é). */
+  no_contexto: boolean;
+  verificacao: LocalizacaoTrecho;
+}
+
+/** O papel do documento na análise: a regra (referência) ou o que se confere (examinado). */
+export interface PapelNaAnalise {
+  arquivo: string;
+  papel: PapelDoDocumento;
+  origem: "auditor" | "tipo" | "titulo" | "dados" | "padrao";
+  motivo: string;
+}
+
+/**
+ * O resultado da análise, como o backend o grava no parecer. Só o que a tela usa
+ * é tipado; o resto (exigências, regras, seções) vai para o markdown do parecer.
+ */
+export interface AnaliseDoParecer {
+  tipo: TipoAnalise;
+  ocorrencias?: OcorrenciaVarredura[];
+  unidades_avaliadas?: number;
+  papeis?: PapelNaAnalise[];
+  [campo: string]: unknown;
+}
+
+export type PapelDoDocumento = "referencia" | "examinado";
+
+/** GOV-4 (Etapa 7): classificação RBAC de documentos e perfis de acesso. */
+export type NivelAcesso = "publico" | "interno" | "confidencial" | "restrito";
+export type PerfilAcesso = "leitor" | "auditor_junior" | "auditor_senior" | "administrador";
+
+export interface CertificadoEliminacao {
+  certificado_id: string;
+  timestamp_iso: string;
+  motivo: string;
+  documentos_alvo: string[];
+  doc_ids_alvo: string[];
+  incluir_dossies: boolean;
+  indexacoes_canceladas: string[];
+  eliminados: {
+    fatias: number;
+    pais: number;
+    arquivos_originais: number;
+    planilhas: number;
+    dossies: number;
+  };
+  dossies_eliminados: string[];
+  verificacao_zero_residuo: boolean;
+  certificado_sha256: string;
+}
+
+export interface VerificacaoCadeiaLogs {
+  integro: boolean;
+  total: number;
+  ultimo_hash: string;
+  erro?: string | null;
+  sequencia_falha?: number | null;
+}
+
+export interface EventoGovernanca {
+  seq: number;
+  timestamp_iso: string;
+  event_type: string;
+  level: string;
+  payload: Record<string, unknown>;
+  prev_hash: string;
+  entry_hash: string;
+}
+
+export interface RelatorioOrfaos {
+  pais_orfaos_removidos: number;
+  filhos_orfaos_removidos: number;
+  coordenadas_orfas_removidas: number;
 }
 
 export type SituacaoVigencia = "vigente" | "revogado" | "encerrado" | "ainda_nao_vigente" | "indeterminado";
@@ -186,6 +286,7 @@ export interface ChatStreamHandlers {
 }
 
 export type ChatStage =
+  | "analisando"
   | "roteando"
   | "roteado"
   | "reescrevendo"
@@ -195,12 +296,21 @@ export type ChatStage =
 
 /** Texto mostrado ao usuário em cada etapa lenta anterior à geração. */
 export const STAGE_LABELS: Record<ChatStage, string> = {
+  analisando: "lendo o acervo inteiro da auditoria",
   roteando: "classificando a pergunta",
   roteado: "definindo a estratégia de consulta",
   reescrevendo: "reformulando a pergunta para a busca",
   buscando: "consultando o acervo indexado",
   calculando: "executando o cálculo sobre os dados",
   gerando: "redigindo o parecer",
+};
+
+/** O que cada análise do acervo fez, no fim da etapa "analisando" da trilha. */
+export const ROTULO_ANALISE: Record<TipoAnalise, string> = {
+  completude: "varredura completa",
+  exigencias: "exigências conferidas",
+  reconciliacao: "reconciliação em lote",
+  comparacao: "comparação com o modelo",
 };
 
 interface StreamEvent extends StageInfo {
@@ -216,12 +326,64 @@ interface StreamEvent extends StageInfo {
   parecer?: ParecerEstruturado | null;
 }
 
-/** O que o backend informa sobre os modelos em uso (`GET /api/status`). */
+export type AreaAtuacaoId =
+  | "geral"
+  | "contabil_financeira"
+  | "licitacoes_contratos"
+  | "compliance_lgpd"
+  | "juridico_regulatorio"
+  | "controladoria_interna";
+
+export type EstiloParecerId = "padrao" | "executivo" | "detalhado";
+
+export interface ModeloOllama {
+  name: string;
+  size_mb: number;
+  e_embedding: boolean;
+}
+
+export interface ConfiguracoesSistema {
+  llm_model: string;
+  embedding_model: string;
+  num_ctx: number;
+  num_predict: number;
+  relevance_min_score: number;
+  lgpd_anonymization_enabled: boolean;
+  rbac_default_level: NivelAcesso;
+  ocr_deskew: boolean;
+  ocr_denoise: boolean;
+  ocr_binarize: boolean;
+  area_atuacao: AreaAtuacaoId;
+  estilo_parecer: EstiloParecerId;
+  foco_profissional: string;
+  instrucoes_adicionais: string;
+}
+
+export type AtualizacaoConfiguracoes = Partial<Omit<ConfiguracoesSistema, "embedding_model">>;
+
+export interface ConfiguracoesSnapshot {
+  configuracoes: ConfiguracoesSistema;
+  padroes: ConfiguracoesSistema;
+  catalogos: {
+    areas_atuacao: Record<AreaAtuacaoId, { rotulo: string; resumo: string }>;
+    estilos_parecer: Record<EstiloParecerId, { rotulo: string; resumo: string }>;
+    modos_rigor: Record<string, { rotulo: string; limiar: number; resumo: string }>;
+    niveis_acesso: NivelAcesso[];
+  };
+  modelos_ollama: ModeloOllama[];
+}
+
+/** O que o backend informa sobre os modelos e governança em uso (`GET /api/status`). */
 export interface InfoBackend {
   llm: string;
   embeddings: string;
   num_ctx: number;
   num_predict: number;
+  lgpd_anonimizacao?: boolean;
+  perfis_rbac?: PerfilAcesso[];
+  niveis_acesso?: NivelAcesso[];
+  area_atuacao?: AreaAtuacaoId;
+  estilo_parecer?: EstiloParecerId;
 }
 
 /*
@@ -286,6 +448,8 @@ export interface Dossie {
   parecer_estruturado?: ParecerEstruturado | null;
   /** `false`: o conteúdo não confere com o selo (alterado, ou anterior ao selo completo). */
   integridade_ok: boolean;
+  /** GOV-4 (Etapa 7): perfil RBAC ativo na consulta. */
+  perfil_acesso?: PerfilAcesso | null;
 }
 
 /** `POST /api/reproducibility/{id}/reexecute`: a consulta refeita, comparada à registrada. */
@@ -336,8 +500,9 @@ export const apiService = {
    * as coordenadas do destaque —, e não um arquivo do disco do usuário. Quem
    * busca é o pdf.js; 404 quer dizer que o documento saiu do acervo.
    */
-  urlDoDocumento(fileName: string): string {
-    return `${API_BASE_URL}/api/documents/file?filename=${encodeURIComponent(fileName)}`;
+  urlDoDocumento(fileName: string, perfilAcesso?: PerfilAcesso): string {
+    const base = `${API_BASE_URL}/api/documents/file?filename=${encodeURIComponent(fileName)}`;
+    return perfilAcesso ? `${base}&perfil_acesso=${encodeURIComponent(perfilAcesso)}` : base;
   },
 
   /**
@@ -372,11 +537,24 @@ export const apiService = {
     handlers: ChatStreamHandlers,
     /** REC-9: os documentos da auditoria. A consulta só usa estes; lista vazia = o sistema se abstém. */
     documentos: string[],
+    /** Diferenciais #4 e #5: o papel que o auditor escolheu para um documento (os demais têm o papel padrão). */
+    papeis?: Record<string, PapelDoDocumento>,
+    /** GOV-4 (Etapa 7): perfil RBAC ativo na consulta. */
+    perfilAcesso?: PerfilAcesso,
+    /** Diferencial #2: data de referência opcional (AAAA-MM-DD) para conferência de vigência. */
+    dataReferencia?: string,
   ): Promise<string> {
     const res = await fetch(`${API_BASE_URL}/api/chat/stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question, history, documentos }),
+      body: JSON.stringify({
+        question,
+        history,
+        documentos,
+        ...(papeis && Object.keys(papeis).length ? { papeis } : {}),
+        ...(perfilAcesso ? { perfil_acesso: perfilAcesso } : {}),
+        ...(dataReferencia ? { data_referencia: dataReferencia } : {}),
+      }),
       signal: handlers.signal,
     });
 
@@ -486,6 +664,18 @@ export const apiService = {
   },
 
   /**
+   * Diferenciais #4 e #5: o papel PADRÃO de cada documento nas análises (referência
+   * ou examinado), com o motivo. A escolha do auditor fica no `docs.json` da auditoria.
+   */
+  async papeisDosDocumentos(nomes: string[]): Promise<PapelNaAnalise[]> {
+    const busca = nomes.map((n) => `documentos=${encodeURIComponent(n)}`).join("&");
+    const res = await fetch(`${API_BASE_URL}/api/documents/papeis?${busca}`);
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao ler os papéis (HTTP ${res.status})`));
+    return (data?.papeis ?? []) as PapelNaAnalise[];
+  },
+
+  /**
    * Etapa 2 (Diferencial #3): o dossiê de uma consulta, com o selo conferido
    * pelo backend nesta leitura (`integridade_ok`). Falha de rede sobe como
    * `TypeError`, como nas demais chamadas.
@@ -531,5 +721,109 @@ export const apiService = {
       throw new Error(apiErrorMessage(data, `Erro ao exportar laudo (HTTP ${res.status})`));
     }
     return await res.text();
+  },
+
+  /** GOV-4 (Etapa 7): classificação RBAC dos documentos do acervo. */
+  async classificacoesDosDocumentos(nomes?: string[]): Promise<Record<string, NivelAcesso>> {
+    const busca = nomes && nomes.length
+      ? "?" + nomes.map((n) => `documentos=${encodeURIComponent(n)}`).join("&")
+      : "";
+    const res = await fetch(`${API_BASE_URL}/api/documents/classificacoes${busca}`, { cache: "no-store" });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao ler classificações (HTTP ${res.status})`));
+    return (data?.classificacoes ?? {}) as Record<string, NivelAcesso>;
+  },
+
+  /** GOV-4 (Etapa 7): reclassifica um documento no ChromaDB e docstore sem reindexar. */
+  async atualizarClassificacaoDocumento(filename: string, nivel_acesso: NivelAcesso): Promise<void> {
+    const res = await fetch(`${API_BASE_URL}/api/documents/classificacao`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename, nivel_acesso }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao atualizar classificação (HTTP ${res.status})`));
+  },
+
+  /** Lista documentos atualmente indexados no backend + suas classificações RBAC. */
+  async listarDocumentosIndexados(): Promise<{
+    indexados: string[];
+    em_indexacao: string[];
+    classificacoes: Record<string, NivelAcesso>;
+  }> {
+    const res = await fetch(`${API_BASE_URL}/api/documents`, { cache: "no-store" });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao listar documentos (HTTP ${res.status})`));
+    return {
+      indexados: data?.indexados ?? [],
+      em_indexacao: data?.em_indexacao ?? [],
+      classificacoes: data?.classificacoes ?? {},
+    };
+  },
+
+  /** GOV-4 (Etapa 7): rotina administrativa de Direito ao Esquecimento (LGPD Art. 18, VI). */
+  async executarDireitoEsquecimento(params: {
+    filenames?: string[];
+    doc_ids?: string[];
+    motivo?: string;
+    incluir_dossies?: boolean;
+  }): Promise<CertificadoEliminacao> {
+    const res = await fetch(`${API_BASE_URL}/api/governance/erasure`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao eliminar dados (HTTP ${res.status})`));
+    return data as CertificadoEliminacao;
+  },
+
+  /** REC-7 (Etapa 7): detecta e remove órfãos entre ChromaDB, docstore e coordenadas. */
+  async reconciliarOrfaos(): Promise<RelatorioOrfaos> {
+    const res = await fetch(`${API_BASE_URL}/api/governance/reconcile-orphans`, { method: "POST" });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao reconciliar órfãos (HTTP ${res.status})`));
+    return data as RelatorioOrfaos;
+  },
+
+  /** GOV-4 (Etapa 7): log estruturado encadeado + verificação ao vivo da cadeia SHA-256. */
+  async listarLogsGovernanca(
+    limit = 100,
+    eventType?: string,
+  ): Promise<{ cadeia: VerificacaoCadeiaLogs; items: EventoGovernanca[] }> {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (eventType) qs.set("event_type", eventType);
+    const res = await fetch(`${API_BASE_URL}/api/governance/logs?${qs.toString()}`, { cache: "no-store" });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao ler logs de governança (HTTP ${res.status})`));
+    return data as { cadeia: VerificacaoCadeiaLogs; items: EventoGovernanca[] };
+  },
+
+  /** Configurações operacionais ativas, catálogos, padrões de fábrica e modelos instalados no Ollama. */
+  async obterConfiguracoes(): Promise<ConfiguracoesSnapshot> {
+    const res = await fetch(`${API_BASE_URL}/api/settings`, { cache: "no-store" });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao ler configurações (HTTP ${res.status})`));
+    return data as ConfiguracoesSnapshot;
+  },
+
+  /** Aplica em tempo real e persiste configurações operacionais e área de atuação no backend. */
+  async atualizarConfiguracoes(patch: AtualizacaoConfiguracoes): Promise<ConfiguracoesSnapshot> {
+    const res = await fetch(`${API_BASE_URL}/api/settings`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao salvar configurações (HTTP ${res.status})`));
+    return data as ConfiguracoesSnapshot;
+  },
+
+  /** Restaura todas as configurações operacionais do backend aos padrões de fábrica. */
+  async restaurarConfiguracoes(): Promise<ConfiguracoesSnapshot> {
+    const res = await fetch(`${API_BASE_URL}/api/settings/reset`, { method: "POST" });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(apiErrorMessage(data, `Erro ao restaurar configurações (HTTP ${res.status})`));
+    return data as ConfiguracoesSnapshot;
   },
 };

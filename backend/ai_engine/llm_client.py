@@ -76,6 +76,32 @@ def obter_digest_modelo(modelo: str, timeout: float = 2.0) -> Optional[str]:
     return None
 
 
+def listar_modelos_ollama(timeout: float = 2.0) -> List[dict]:
+    """
+    Lista os modelos instalados no servidor Ollama local (`GET /api/tags`).
+    Devolve lista vazia se o Ollama estiver parado, sem derrubar a rota `/api/settings`.
+    """
+    try:
+        res = httpx.get(f"{settings.OLLAMA_BASE_URL.rstrip('/')}/api/tags", timeout=timeout)
+        res.raise_for_status()
+        saida = []
+        for item in res.json().get("models", []):
+            nome = str(item.get("name") or item.get("model") or "").strip()
+            if not nome:
+                continue
+            tamanho_bytes = int(item.get("size") or 0)
+            baixo = nome.lower()
+            e_embedding = "embed" in baixo or "bge" in baixo or "e5-" in baixo
+            saida.append({
+                "name": nome,
+                "size_mb": round(tamanho_bytes / (1024 * 1024)) if tamanho_bytes else 0,
+                "e_embedding": e_embedding,
+            })
+        return saida
+    except Exception:
+        return []
+
+
 class PrefixedOllamaEmbeddings(OllamaEmbeddings):
     """
     Embeddings com prefixo de tarefa (CHK-5).

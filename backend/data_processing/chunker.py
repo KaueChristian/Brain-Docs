@@ -43,6 +43,8 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from core.config import settings
 from data_processing.metadata_extractor import extrair_metadados_documento
+from data_processing.ner_masking import anonimizar_paginas, anonimizar_texto
+from data_processing.rbac import classificar_nivel_acesso
 from data_processing.token_utils import count_tokens
 
 # Marcador de pagina embutido no texto. Serve a dois propositos: manter a
@@ -141,6 +143,8 @@ def construir_documentos_pai(
     paginas,
     nome_arquivo: str,
     metadados_extra: Optional[dict] = None,
+    nivel_acesso: Optional[str] = None,
+    anonimizar: Optional[bool] = None,
 ) -> List[Document]:
     """
     Recebe as paginas extraidas (`ocr_pipeline.PaginaExtraida`) e devolve os
@@ -149,10 +153,21 @@ def construir_documentos_pai(
     Os pais sao construidos aqui, e nao pelo `parent_splitter` do
     ParentDocumentRetriever, justamente porque ele fatia um Document por vez e
     e isso que prendia o tamanho do pai ao tamanho da pagina (CHK-1).
+
+    Etapa 7 (GOV-4): aplica pseudo-anonimização LGPD (quando ativa e ainda não
+    aplicada nas páginas) e grava o metadado `nivel_acesso` para RBAC nativo
+    no ChromaDB.
     """
     paginas = [p for p in paginas if p.texto and p.texto.strip()]
     if not paginas:
         return []
+
+    deve_anonimizar = settings.LGPD_ANONYMIZATION_ENABLED if anonimizar is None else bool(anonimizar)
+    ja_anonimizado = bool(metadados_extra and "lgpd_anonimizado" in metadados_extra)
+    meta_lgpd: dict = {}
+    if deve_anonimizar and not ja_anonimizado:
+        paginas, rel_lgpd = anonimizar_paginas(paginas, ativo=True)
+        meta_lgpd = rel_lgpd.como_metadados()
 
     blocos = [f"{page_header(nome_arquivo, p.numero)}\n{p.texto.strip()}" for p in paginas]
     texto_continuo = "\n\n".join(blocos)
@@ -162,8 +177,21 @@ def construir_documentos_pai(
     # evidencia (titulo, preambulo, clausula de vigencia) raramente esta na
     # mesma pagina que virou o chunk.
     meta_documento = extrair_metadados_documento(texto_cru, nome_arquivo)
+    if meta_lgpd:
+        meta_documento.update(meta_lgpd)
     if metadados_extra:
         meta_documento.update(metadados_extra)
+
+    # GOV-4 (RBAC): classificação determinística de acesso (escalar no ChromaDB).
+    if "nivel_acesso" not in meta_documento or nivel_acesso is not None:
+        qtd_pii = int(meta_documento.get("lgpd_entidades_mascaradas", 0) or 0)
+        meta_documento["nivel_acesso"] = classificar_nivel_acesso(
+            texto_cru,
+            tipo_documento=str(meta_documento.get("tipo_documento", "")),
+            qtd_pii=qtd_pii,
+            nivel_explicito=nivel_acesso,
+            filename=nome_arquivo,
+        )
 
     chunks = get_parent_splitter().split_text(texto_continuo)
     chunks = _mesclar_degenerados(chunks, settings.MIN_PARENT_CHARS)
@@ -218,30 +246,138 @@ def construir_documentos_pai(
     return docs
 
 
-def construir_documentos_pai_de_texto(
-    texto: str, nome_arquivo: str, metadados_extra: Optional[dict] = None
-) -> List[Document]:
-    """Mesma construcao para fontes sem paginacao (TXT), tratadas como pagina 1."""
+def extrair_paginas_txt(texto: str):
+    """
+    ING-5: extrai páginas lógicas de um arquivo TXT.
+
+    - Se o TXT contém quebras explícitas de página (`\\f`, form-feed padrão de
+      editores e `pdftotext`), cada bloco vira uma página numerada (1, 2, 3...).
+    - Sem `\\f`, o arquivo permanece como página lógica 1 (não fabricamos
+      números de página inexistentes), e os chunks recebem o intervalo exato de
+      linhas (`linha_inicial`, `linha_final`) em `construir_documentos_pai_de_texto`.
+    """
     from data_processing.ocr_pipeline import PaginaExtraida
 
     if not texto or not texto.strip():
+        return [], "vazio"
+
+    if "\f" in texto:
+        blocos = [b.strip() for b in texto.split("\f") if b.strip()]
+        paginas = [
+            PaginaExtraida(numero=idx, texto=bloco, origem="nativo")
+            for idx, bloco in enumerate(blocos, start=1)
+        ]
+        return paginas, "form_feed"
+
+    return [PaginaExtraida(numero=1, texto=texto.strip(), origem="nativo")], "unica"
+
+
+def _atribuir_linhas_txt(docs: List[Document], texto_original: str) -> None:
+    """Rastreia `linha_inicial` e `linha_final` (base 1) de cada pai gerado de um TXT (ING-5)."""
+    linhas_orig = texto_original.splitlines()
+    if not linhas_orig:
+        return
+    # Mapa de busca sequencial sobre texto normalizado para suportar sobreposição.
+    cursor = 0
+    total = len(linhas_orig)
+    for doc in docs:
+        corpo = _sem_cabecalhos(doc.page_content)
+        linhas_chunk = [ln.strip() for ln in corpo.splitlines() if ln.strip()]
+        if not linhas_chunk:
+            doc.metadata["linha_inicial"] = 1
+            doc.metadata["linha_final"] = total
+            continue
+
+        primeira, ultima = linhas_chunk[0][:60], linhas_chunk[-1][:60]
+        # Permite recuar por causa do overlap entre pais.
+        busca_ini = max(0, cursor - 40)
+        ini = None
+        for idx in range(busca_ini, total):
+            if primeira and primeira in linhas_orig[idx]:
+                ini = idx + 1
+                break
+        if ini is None:
+            ini = min(cursor + 1, total)
+
+        fim = ini
+        for idx in range(ini - 1, total):
+            if ultima and ultima in linhas_orig[idx]:
+                fim = idx + 1
+                if idx >= ini - 1 and (fim - ini + 1) >= max(1, len(linhas_chunk) // 2):
+                    break
+        doc.metadata["linha_inicial"] = ini
+        doc.metadata["linha_final"] = max(ini, fim)
+        cursor = max(cursor, fim - 1)
+
+
+def construir_documentos_pai_de_texto(
+    texto: str,
+    nome_arquivo: str,
+    metadados_extra: Optional[dict] = None,
+    nivel_acesso: Optional[str] = None,
+    anonimizar: Optional[bool] = None,
+) -> List[Document]:
+    """Mesma construcao para fontes TXT, com suporte a paginacao por `\\f` e rastreio de linhas (ING-5)."""
+    paginas, modo_paginacao = extrair_paginas_txt(texto)
+    if not paginas:
         return []
-    pagina = PaginaExtraida(numero=1, texto=texto.strip(), origem="nativo")
-    return construir_documentos_pai([pagina], nome_arquivo, metadados_extra)
+    extras = dict(metadados_extra or {})
+    extras.setdefault("paginacao_txt", modo_paginacao)
+    docs = construir_documentos_pai(
+        paginas,
+        nome_arquivo,
+        metadados_extra=extras,
+        nivel_acesso=nivel_acesso,
+        anonimizar=anonimizar,
+    )
+    texto_ref = "\n".join(p.texto for p in paginas)
+    if (settings.LGPD_ANONYMIZATION_ENABLED if anonimizar is None else bool(anonimizar)):
+        texto_ref = anonimizar_texto(texto_ref, ativo=True).texto
+    _atribuir_linhas_txt(docs, texto_ref)
+    return docs
 
 
-def inject_audit_metadata(docs: list, filename: str = None) -> list:
+def inject_audit_metadata(
+    docs: list,
+    filename: str = None,
+    nivel_acesso: Optional[str] = None,
+    anonimizar: Optional[bool] = None,
+) -> list:
     """
     Compatibilidade para chamadores que ainda entregam uma lista de Documents
-    ja fatiada. Preenche os metadados reais (ING-4) e o cabecalho de pagina,
-    sem os valores simulados fixos que existiam aqui antes.
+    ja fatiada. Preenche os metadados reais (ING-4), anonimizacao LGPD e
+    classificacao RBAC (GOV-4) e o cabecalho de pagina.
     """
     if not docs:
         return docs
 
+    deve_anonimizar = settings.LGPD_ANONYMIZATION_ENABLED if anonimizar is None else bool(anonimizar)
+    from data_processing.ner_masking import MapaPseudonimos
+
+    mapa = MapaPseudonimos()
+    if deve_anonimizar:
+        for doc in docs:
+            if getattr(doc, "page_content", None):
+                doc.page_content = anonimizar_texto(doc.page_content, mapa=mapa, ativo=True).texto
+
     nome = os.path.basename(filename) if filename else "Desconhecido"
     texto_completo = "\n\n".join(d.page_content for d in docs if getattr(d, "page_content", None))
     meta_documento = extrair_metadados_documento(texto_completo, nome)
+    if deve_anonimizar:
+        tipos = sorted(mapa.entidades_distintas.keys())
+        meta_documento.update({
+            "lgpd_anonimizado": True,
+            "lgpd_entidades_mascaradas": mapa.total_entidades_distintas,
+            "lgpd_ocorrencias_mascaradas": mapa.total_ocorrencias,
+            "lgpd_tipos_mascarados": ",".join(tipos),
+        })
+    meta_documento["nivel_acesso"] = classificar_nivel_acesso(
+        texto_completo,
+        tipo_documento=str(meta_documento.get("tipo_documento", "")),
+        qtd_pii=int(meta_documento.get("lgpd_entidades_mascaradas", 0) or 0),
+        nivel_explicito=nivel_acesso,
+        filename=nome,
+    )
 
     for doc in docs:
         if not hasattr(doc, "metadata") or doc.metadata is None:

@@ -89,10 +89,9 @@ const remember = (chunk: Buffer) => {
 const failureDetail = () => {
   const lines = [...logTail].reverse().filter((l) => l.trim());
   if (lines.some((l) => /10048|address already in use|errno 98/i.test(l))) {
-    return ` A porta ${BACKEND_PORT} já está em uso por outro programa que não é o Brain-Docs; feche-o e abra o app de novo.`;
+    return " Outro programa já está ocupando a porta local do aplicativo; feche-o e abra o Brain-Docs novamente.";
   }
-  const cause = lines.find((l) => /error|erro|exception|traceback/i.test(l));
-  return cause ? ` Causa no log: ${cause.trim()}` : "";
+  return "";
 };
 
 /**
@@ -142,7 +141,7 @@ const waitUntilReady = async (proc: ChildProcess) => {
     state: "failed",
     owned: true,
     logPath: logFilePath(),
-    message: `O backend não respondeu em ${READY_TIMEOUT_MS / 1000}s.${failureDetail()} Log: ${logFilePath()}`,
+    message: `O sistema demorou mais que o esperado para iniciar.${failureDetail()}`,
   });
 };
 
@@ -151,7 +150,7 @@ export const startBackend = async () => {
     setInfo({
       state: "stopped",
       owned: false,
-      message: "Gerenciamento do backend desligado (BRAIN_DOCS_NO_BACKEND=true).",
+      message: "Serviço interno em modo manual.",
     });
     return;
   }
@@ -169,7 +168,7 @@ export const startBackend = async () => {
     setInfo({
       state: "failed",
       owned: false,
-      message: `Python do backend não encontrado em ${python}. Crie o venv (README, Passo 1) ou defina BRAIN_DOCS_PYTHON.`,
+      message: "Ambiente local de execução não encontrado. Reinstale ou configure o ambiente do aplicativo.",
     });
     return;
   }
@@ -203,16 +202,16 @@ export const startBackend = async () => {
     });
   }
 
-  proc.on("error", (err) => {
+  proc.on("error", () => {
     setInfo({
       state: "failed",
       owned: true,
       logPath,
-      message: `Não foi possível iniciar o backend: ${err.message}`,
+      message: "Não foi possível iniciar o serviço interno do aplicativo.",
     });
   });
 
-  proc.on("exit", (code, signal) => {
+  proc.on("exit", () => {
     logStream.end();
     if (child === proc) child = null;
     if (quitting) return;
@@ -220,7 +219,7 @@ export const startBackend = async () => {
       state: "failed",
       owned: true,
       logPath,
-      message: `O backend encerrou (${signal ?? `código ${code}`}).${failureDetail()} Log: ${logPath}`,
+      message: `O serviço interno foi interrompido inesperadamente.${failureDetail()}`,
     });
   });
 

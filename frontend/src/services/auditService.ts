@@ -1,4 +1,5 @@
-import type { Audit, AuditMessage, AuditMeta, ConversaMeta } from "@/types/audit";
+import type { Audit, AuditDoc, AuditMessage, AuditMeta, ConversaMeta } from "@/types/audit";
+import type { PapelDoDocumento } from "./apiService";
 import { tituloDaConversa } from "@/utils/tituloDaConversa";
 import { fileService } from "./fileService";
 import { dirService } from "./dirService";
@@ -59,6 +60,54 @@ export const auditService = {
       await fileService.read(await dirService.generalDataPath()),
     );
     return typeof general.username === "string" ? general.username : undefined;
+  },
+
+  /** Perfil completo do auditor (`username` + campo opcional `profile` em `general.json`). */
+  async getPerfil(): Promise<{
+    nome: string;
+    cargo: string;
+    registro: string;
+    organizacao: string;
+    areaAtuacao: string;
+    focoProfissional: string;
+  }> {
+    const general = JSON.parse(
+      await fileService.read(await dirService.generalDataPath()),
+    );
+    const p = (general.profile && typeof general.profile === "object" ? general.profile : {}) as Record<string, unknown>;
+    return {
+      nome: typeof general.username === "string" && general.username.trim() ? general.username.trim() : "Inspector_401",
+      cargo: typeof p.cargo === "string" ? p.cargo : "",
+      registro: typeof p.registro === "string" ? p.registro : "",
+      organizacao: typeof p.organizacao === "string" ? p.organizacao : "",
+      areaAtuacao: typeof p.areaAtuacao === "string" ? p.areaAtuacao : "geral",
+      focoProfissional: typeof p.focoProfissional === "string" ? p.focoProfissional : "",
+    };
+  },
+
+  /** Atualiza `username` e `profile` em `general.json` preservando a lista de auditorias. */
+  async salvarPerfil(perfil: {
+    nome: string;
+    cargo: string;
+    registro: string;
+    organizacao: string;
+    areaAtuacao: string;
+    focoProfissional: string;
+  }): Promise<void> {
+    const caminho = await dirService.generalDataPath();
+    const general = JSON.parse(await fileService.read(caminho));
+    const proximo = {
+      ...general,
+      username: perfil.nome.trim() || "Inspector_401",
+      profile: {
+        cargo: perfil.cargo.trim(),
+        registro: perfil.registro.trim(),
+        organizacao: perfil.organizacao.trim(),
+        areaAtuacao: perfil.areaAtuacao,
+        focoProfissional: perfil.focoProfissional.trim(),
+      },
+    };
+    await fileService.write(caminho, JSON.stringify(proximo, null, 2));
   },
 
   async getAllResumed(): Promise<AuditMeta[]> {
@@ -134,6 +183,23 @@ export const auditService = {
     );
     await gravarIndice(auditId, conversas);
     return conversas;
+  },
+
+  /**
+   * Diferenciais #4 e #5: grava o papel que o auditor escolheu para um documento
+   * desta auditoria (`undefined` = volta ao papel padrão). Devolve a lista nova.
+   */
+  async definirPapel(auditId: string, nome: string, papel: PapelDoDocumento | undefined): Promise<AuditDoc[]> {
+    const caminho = await dirService.auditDocsPath(auditId);
+    const docs: AuditDoc[] = JSON.parse(await fileService.read(caminho));
+    const novos = docs.map((d) => {
+      if (d.name !== nome) return d;
+      const { papel: _anterior, ...resto } = d;
+      void _anterior;
+      return papel ? { ...resto, papel } : resto;
+    });
+    await fileService.write(caminho, JSON.stringify(novos));
+    return novos;
   },
 
   /** Apaga uma conversa. O acervo e as outras conversas da auditoria ficam. */

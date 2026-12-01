@@ -21,9 +21,10 @@ import type {
  * dizendo que ela não foi conferida, em vez de marcar um lugar aproximado.
  */
 
-export type SecaoMarcacao = "base" | "desvio";
+/** `varredura`: as ocorrências da varredura completa (diferencial #1), que não são fundamento nem achado. */
+export type SecaoMarcacao = "base" | "desvio" | "varredura";
 
-export type TipoMarcacao = "BASE_NORMATIVA" | DesvioVerificado["tipo"];
+export type TipoMarcacao = "BASE_NORMATIVA" | "OCORRENCIA" | DesvioVerificado["tipo"];
 
 export interface Marcacao {
   /** Único entre os pareceres da conversa: `<parecer>:<seção>:<posição>`. */
@@ -46,11 +47,16 @@ export interface Marcacao {
 
 export const ROTULO_MARCACAO: Record<TipoMarcacao, string> = {
   BASE_NORMATIVA: "Base normativa",
+  OCORRENCIA: "Ocorrência da varredura",
   NAO_CONFORMIDADE: "Não conformidade",
   LACUNA: "Lacuna",
   CITACAO_INEXISTENTE: "Citação inexistente",
   NORMA_FORA_DE_VIGENCIA: "Norma fora de vigência",
   NORMA_CITADA_AUSENTE: "Norma citada fora do acervo",
+  EXIGENCIA_NAO_EVIDENCIADA: "Exigência não evidenciada",
+  DIVERGENCIA_RECONCILIACAO: "Divergência na reconciliação",
+  SECAO_AUSENTE: "Seção do modelo ausente",
+  SECAO_DIVERGENTE: "Seção divergente do modelo",
 };
 
 /** Achado de auditoria (âmbar), e não fundamento do parecer (verde). */
@@ -119,6 +125,23 @@ export const marcacoesDoParecer = (
     });
   });
 
+  // Diferencial #1: cada ocorrência da varredura completa também se confere no PDF.
+  (parecer.analise?.ocorrencias ?? []).forEach((o, indice) => {
+    if (!abrivel(o.arquivo) || o.verificacao.situacao === "sem_trecho") return;
+    marcacoes.push({
+      id: `${chave}:varredura:${indice}`,
+      secao: "varredura",
+      indice,
+      tipo: "OCORRENCIA",
+      arquivo: o.arquivo,
+      pagina: o.pagina ?? null,
+      caixas: o.verificacao.coordenadas ?? [],
+      situacao: o.verificacao.situacao,
+      paginaDeclarada: null,
+      motivo: o.termos.length ? `Menciona ${o.termos.join(", ")} (${o.rotulo}).` : o.rotulo,
+    });
+  });
+
   return marcacoes;
 };
 
@@ -154,6 +177,7 @@ export const faixasPorPagina = (marcacoes: Marcacao[], arquivo: string) => {
 const SECOES_COM_CITACAO: Record<string, SecaoMarcacao> = {
   "base normativa": "base",
   "desvios materiais": "desvio",
+  "varredura completa": "varredura",
 };
 
 /**
@@ -178,7 +202,7 @@ export const marcacoesPorLinha = (
   if (!parecer || marcacoes.length === 0) return porLinha;
 
   const linhas = markdown.split("\n");
-  const itens: Record<SecaoMarcacao, number[]> = { base: [], desvio: [] };
+  const itens: Record<SecaoMarcacao, number[]> = { base: [], desvio: [], varredura: [] };
   let secao: SecaoMarcacao | undefined;
 
   linhas.forEach((linha, i) => {
@@ -193,6 +217,7 @@ export const marcacoesPorLinha = (
   const esperados: Record<SecaoMarcacao, number> = {
     base: parecer.base_normativa.length,
     desvio: parecer.desvios_materiais.length,
+    varredura: parecer.analise?.ocorrencias?.length ?? 0,
   };
 
   for (const marcacao of marcacoes) {
